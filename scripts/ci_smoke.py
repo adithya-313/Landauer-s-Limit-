@@ -10,8 +10,9 @@ Validates end-to-end functionality of the running stack:
 3. Ask Grafana which dashboards it loaded, and run every chart's query through it.
    Grafana skips a broken dashboard file without failing, so only this shows that all of
    them really work.
-4. Find the chat completion's trace in Jaeger and check that every stage is there and that
-   the stage times add up to the total.
+4. Find the traces of three requests in Jaeger: a full answer, a cached answer, and one refused
+   for its token limit. Each must have exactly the stages it went through, and the stage times
+   must add up to the total. --save-traces also writes them to files.
 5. Ask Prometheus for the link (exemplar) from the latency metric to that same trace.
 
 Inputs:
@@ -68,6 +69,12 @@ def parse_arguments() -> argparse.Namespace:
         "--jaeger-url",
         default=f"http://127.0.0.1:{default_jaeger_port}",
         help="Base URL for Jaeger (e.g. http://127.0.0.1:16686)",
+    )
+    parser.add_argument(
+        "--save-traces",
+        type=Path,
+        default=None,
+        help="Folder to write the checked traces to, as JSON files",
     )
     return parser.parse_args()
 
@@ -274,22 +281,63 @@ def wait_for(fetch: Callable[[], Any], seconds: float) -> Any:
     return None
 
 
-def check_jaeger_trace(jaeger_url: str, trace_id: str) -> bool:
-    """
-    Checks the trace of the chat completion in the real Jaeger.
+def ask(gateway_url: str, api_key: str, question: str) -> httpx.Response:
+    """Sends one question and returns the complete response, whatever its status is."""
+    return httpx.post(
+        f"{gateway_url.rstrip('/')}/v1/chat/completions",
+        headers={"X-API-Key": api_key},
+        json={"model": "qwen2.5-0.5b-instruct", "max_tokens": 50,
+              "messages": [{"role": "user", "content": question}]},
+        timeout=60.0,
+    )
 
-    Every stage must be there in the right order, and the stage times must add up to the time of
-    the whole request, except for the small amount of work between the stages.
+
+def get_cache_hit_trace_id(gateway_url: str, api_key: str) -> Optional[str]:
+    """
+    Repeats a question until its answer comes from the cache, and returns that trace id.
+
+    The answer is stored just after it was sent, so the second request can still be too early.
+    The question must name a topic the cache knows, because others are never cached.
+    """
+    def fetch_hit() -> Optional[str]:
+        response = ask(gateway_url, api_key, "What is Docker?")
+        return response.headers.get("X-Trace-Id") if response.headers.get("X-Cache") == "HIT" else None
+
+    trace_id: Optional[str] = wait_for(fetch_hit, seconds=60)
+    return trace_id
+
+
+def check_jaeger_trace(
+    jaeger_url: str,
+    trace_id: str,
+    expected_stages: List[str],
+    expected_status: int = 200,
+    save_to: Optional[Path] = None,
+) -> bool:
+    """
+    Checks one trace in the real Jaeger.
+
+    It must have exactly the expected stages in the right order, so a missing stage and an extra
+    one both fail. The stage times must add up to the time of the whole request, except for the
+    small amount of work between the stages.
 
     Inputs:
     - jaeger_url: Base URL of Jaeger.
     - trace_id: Id from the X-Trace-Id header of the response.
+    - expected_stages: Names of the stages, first to last.
+    - expected_status: HTTP status that the trace must show.
+    - save_to: If given, Jaeger's answer is written to this file.
     """
+    trace: dict[str, Any] = {}
+
     with httpx.Client(timeout=15.0) as client:
         def fetch_spans() -> Any:
             try:
                 response = client.get(f"{jaeger_url.rstrip('/')}/api/traces/{trace_id}")
-                spans = response.json()["data"][0]["spans"] if response.status_code == 200 else []
+                if response.status_code != 200:
+                    return None
+                trace.update(response.json()["data"][0])
+                spans = trace["spans"]
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
                 return None
             # The last batch may still be on its way, so wait until the root span is there.
@@ -305,8 +353,12 @@ def check_jaeger_trace(jaeger_url: str, trace_id: str) -> bool:
     stages = [span for span in spans if span["operationName"] in TRACE_STAGES]
     stages.sort(key=lambda span: span["startTime"])
     names = [span["operationName"] for span in stages]
-    if names != TRACE_STAGES:
-        print(f"FAIL: trace stages are {names}, expected {TRACE_STAGES}")
+    if names != expected_stages:
+        print(f"FAIL: trace stages are {names}, expected {expected_stages}")
+        return False
+    labels = {tag["key"]: tag["value"] for tag in root["tags"]}
+    if labels.get("http.response.status_code") != expected_status:
+        print(f"FAIL: trace shows status {labels.get('http.response.status_code')}, expected {expected_status}")
         return False
 
     # Jaeger stores times in millionths of a second.
@@ -316,9 +368,50 @@ def check_jaeger_trace(jaeger_url: str, trace_id: str) -> bool:
         print(f"FAIL: stages leave {unexplained_ms:.1f} ms of {total_ms:.1f} ms unexplained")
         return False
 
-    print(f"PASS: jaeger trace has all {len(names)} stages, "
+    if save_to is not None:
+        save_to.parent.mkdir(parents=True, exist_ok=True)
+        save_to.write_text(json.dumps(trace, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"PASS: jaeger trace with status {expected_status} has the stages {', '.join(names)}; "
           f"{unexplained_ms:.1f} ms of {total_ms:.1f} ms between them")
     return True
+
+
+def check_all_traces(
+    gateway_url: str, jaeger_url: str, api_key: str, full_trace_id: str, save_dir: Optional[Path]
+) -> bool:
+    """
+    Checks the traces of a full answer, a cached answer and a refused request.
+
+    The refused request needs the key of a tenant with a very low token limit, which only the CI
+    stack has (LANDAUER_LIMITED_API_KEY). Without that key this part is skipped and says so.
+    """
+    def path_for(name: str) -> Optional[Path]:
+        return save_dir / f"{name}.json" if save_dir is not None else None
+
+    passed = check_jaeger_trace(jaeger_url, full_trace_id, TRACE_STAGES, 200, path_for("full_answer"))
+
+    hit_trace_id = get_cache_hit_trace_id(gateway_url, api_key)
+    if hit_trace_id is None:
+        print("FAIL: no answer came from the cache")
+        passed = False
+    else:
+        # A cached answer needs no engine, so its trace ends at the cache.
+        passed &= check_jaeger_trace(
+            jaeger_url, hit_trace_id, ["auth", "guardrail", "cache"], 200, path_for("cache_hit")
+        )
+
+    limited_key = os.environ.get("LANDAUER_LIMITED_API_KEY", "").strip()
+    if not limited_key:
+        print("SKIP: refused request, LANDAUER_LIMITED_API_KEY is not set")
+        return passed
+    refused = ask(gateway_url, limited_key, "What is Docker?")
+    if refused.status_code != 429:
+        print(f"FAIL: the limited tenant got status {refused.status_code}, expected 429")
+        return False
+    return passed & check_jaeger_trace(
+        jaeger_url, refused.headers.get("X-Trace-Id", ""), ["auth", "guardrail", "cache", "quota"],
+        429, path_for("refused_429"),
+    )
 
 
 def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool:
@@ -392,7 +485,9 @@ def main() -> None:
     dashboards_ok = check_grafana_dashboards(args.grafana_url, grafana_password)
 
     if trace_ids:
-        trace_ok = check_jaeger_trace(args.jaeger_url, trace_ids[0])
+        trace_ok = check_all_traces(
+            args.gateway_url, args.jaeger_url, api_key, trace_ids[0], args.save_traces
+        )
         exemplar_ok = check_exemplar(args.grafana_url, grafana_password, trace_ids[0])
     else:
         print("FAIL: the gateway sent no X-Trace-Id (tracing off, or the request was not recorded)")

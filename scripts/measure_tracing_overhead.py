@@ -6,7 +6,9 @@ requests can be recorded for free.
 
 What it does:
 1. Restarts the gateway with one setting: tracing off, or on for 100%, 50% or 10% of requests.
-2. Asks every benchmark question once, so the cache is filled the same way each time.
+2. Asks every benchmark question once, so the cache is filled the same way each time. Half of
+   the ten questions name no topic that the cache knows, and the cache never stores those. So
+   each run is a mix: about half cached answers and half answers from the engine.
 3. Runs the normal benchmark (orchestrator.py) with 10 users at once.
 4. Repeats this for every setting, several rounds, and compares the results.
 

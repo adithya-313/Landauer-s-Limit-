@@ -84,14 +84,16 @@ jobs:
           pg_pass = secrets.token_urlsafe(24)
           gf_pass = secrets.token_urlsafe(24)
           api_key = secrets.token_urlsafe(32)
+          limited_key = secrets.token_urlsafe(32)
 
-          for s in (pg_pass, gf_pass, api_key):
+          for s in (pg_pass, gf_pass, api_key, limited_key):
               print(f"::add-mask::{s}")
 
           with open(".env", "w", encoding="utf-8") as f:
               f.write(f"POSTGRES_PASSWORD={pg_pass}\n")
               f.write(f"GF_SECURITY_ADMIN_PASSWORD={gf_pass}\n")
               f.write(f"LANDAUER_API_KEY={api_key}\n")
+              f.write(f"LANDAUER_LIMITED_API_KEY={limited_key}\n")
 
           key_hash = hashlib.sha256(api_key.encode()).hexdigest()
           os.makedirs("deploy/ci-gateway-config", exist_ok=True)
@@ -101,7 +103,14 @@ jobs:
                       "tenant_id": "ci_smoke_tenant",
                       "tier": "premium",
                       "key_sha256": key_hash,
-                  }
+                  },
+                  # Every request needs more than one token, so this tenant always gets a 429.
+                  {
+                      "tenant_id": "ci_limited_tenant",
+                      "tier": "free",
+                      "key_sha256": hashlib.sha256(limited_key.encode()).hexdigest(),
+                      "tokens_per_minute": 1,
+                  },
               ]
           }
           with open("deploy/ci-gateway-config/tenants.yaml", "w", encoding="utf-8") as f:
@@ -157,8 +166,15 @@ jobs:
           fi
 
       - name: 9 run CI smoke tests
-        # Validates end-to-end gateway SSE streaming completion and Grafana database health.
-        run: python3 scripts/ci_smoke.py
+        # Validates end-to-end gateway SSE streaming completion, Grafana and the request traces.
+        run: python3 scripts/ci_smoke.py --save-traces ci-traces
+
+      - name: 9b keep the example traces
+        # The checked Jaeger traces. They hold stage times and token counts, but no prompts or keys.
+        uses: actions/upload-artifact@v4
+        with:
+          name: example-traces
+          path: ci-traces/
 
       - name: 10 check schema parity
         # Validates schema parity between baseline SQL init and fresh Alembic migrations.
