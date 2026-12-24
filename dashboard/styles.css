@@ -223,6 +223,11 @@ td:first-child { font-weight: 600; }
   .question { min-height: 6.4em; }
   .segmented { display: grid; }
 }
+@media (max-width: 350px) {
+  .dock { left: 6px; right: 6px; font-size: 0.75rem; }
+  .dock a { padding: 0 3px; }
+  .dock-sheet { padding: 0 9px; }
+}
 @media (prefers-reduced-transparency: reduce) {
   .dock { background: var(--raised); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }

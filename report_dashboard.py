@@ -350,6 +350,7 @@ def build_dashboard_data(
     return {
         "generated": generated_at,
         "currency": pricing.currency,
+        "tokensPerRequest": tokens_per_request,
         "runs": runs,
         "quality": build_quality(drift_rows, dashboard_3),
         "cache": build_cache(cache_events, dashboard_2_semantic, dashboard_2_prefix),

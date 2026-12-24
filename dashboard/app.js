@@ -625,7 +625,8 @@
     writeEnergyLead(measured);
     byId("energy-note").textContent =
       "A longer, hotter bar means more energy for each token. The bar scale is the same at every setting. " +
-      "Only the loads that were really measured can be chosen. Each successful request is counted as 50 tokens, " +
+      "Only the loads that were really measured can be chosen. Each successful request is counted as " +
+      `${data.tokensPerRequest} tokens, ` +
       "and only GPU electricity is included.";
 
     // The switch needs the cache hits of every measured run.
@@ -655,11 +656,11 @@
     });
 
     function describe(run, figures, engine) {
+      if (invalid.has(engine)) return "Its answers were broken, so this is not a fair comparison.";
       const parts = [];
       if (figures.tokensPerSecond) parts.push(`${formatAmount(figures.tokensPerSecond)} tokens a second`);
       if (figures.costPerMillion !== null) parts.push(`${formatMoney(figures.costPerMillion)} per million tokens`);
-      const text = parts.join(", ");
-      return invalid.has(engine) ? `${text}. Its answers were broken, so don't compare it.` : text;
+      return parts.join(", ");
     }
 
     function update(atOnce) {
