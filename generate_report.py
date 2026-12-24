@@ -26,12 +26,13 @@ Dashboard 1 also reports the electricity cost per 1,000 output tokens. The energ
 from the power_draw_<run_id>.log files next to the telemetry, and the price per kWh comes
 from config/pricing.yaml (change it with --pricing).
 
+report.html is built by report_dashboard.py from the same results.
+
 Needs the repo's own pricing.py, which uses pydantic and PyYAML. Everything else is stdlib.
 """
 
 import argparse
 import glob
-import html
 import json
 import os
 import statistics
@@ -40,6 +41,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from pricing import default_pricing_path, load_pricing, read_power_samples, run_energy_cost
+from report_dashboard import build_dashboard_data, read_json_lines, render_dashboard
 
 
 # orchestrator.py sends every benchmark request with max_tokens=50 and telemetry does not
@@ -999,487 +1001,137 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
 
 
 # ---------------------------------------------------------------------------
-# STEP 6 — Render HTML
+# STEP 6 — Full tables for report.html
 # ---------------------------------------------------------------------------
 
-def render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3=None, generated_at=None, pricing=None):
+def build_tables(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_3, dashboard_4, pricing):
     """
-    Returns a fully redesigned self-contained HTML dashboard.
-    iOS SF Pro font stack, dark theme, sidebar nav, animated KPIs,
-    grouped bar charts, circular SLO gauge, IntersectionObserver active nav.
-    No external dependencies.
+    Prepares the full result tables that report.html shows in its "All numbers" sheet.
 
-    pricing is the PricingConfig behind the Dashboard 1 costs (currency and tariff note).
+    Numbers are formatted here with the same _fmt() rules as the Markdown report, so a value
+    can never be rounded differently in the two files.
+
+    Returns a list of dicts with a title, column headings, rows of text, and notes. A table
+    whose data is missing is left out. The page treats all of it as plain text, not as HTML.
     """
-    now = generated_at or datetime.now().isoformat(timespec="seconds")
-    overall = dashboard_4["overall"]
+    tables = [{
+        "title": "Speed and cost",
+        "columns": [
+            "Engine", "Compression", "Users", "Requests", "Mean first word (s)", "p95 first word (s)",
+            "Mean time (ms)", "p95 time (ms)", "Mean speed per request (tokens/s)",
+            _cost_column_title(pricing), "Errors",
+        ],
+        "rows": [
+            [
+                row["engine"], row["quantization"], str(row["concurrency"]), str(row["request_count"]),
+                _fmt(row["mean_ttft"]), _fmt(row["p95_ttft"]),
+                _fmt(row["mean_latency_ms"], ".1f"), _fmt(row["p95_latency_ms"], ".1f"),
+                _fmt(row["throughput_50tok_tps"], ".1f"), _fmt(row["cost_per_1k_tokens"], ".6f"),
+                _fmt(row["error_rate"], ".1%"),
+            ]
+            for row in dashboard_1
+        ],
+        "notes": [
+            _cost_note(pricing),
+            "The speed here is the average of each request's own speed. Cached answers return in "
+            "milliseconds and pull it up, so it is not the speed of the whole system.",
+            LLAMACPP_NOTE,
+        ],
+    }]
 
-    total_records = sum(r["request_count"] for r in dashboard_1)
-    engine_groups_count = len(dashboard_1)
-    overall_p95_str = (_fmt(overall["observed_p95_ttft"]) + " s") if overall["observed_p95_ttft"] is not None else "N/A"
-    total_err = sum(int(r["request_count"] * r["error_rate"]) for r in dashboard_1)
-    overall_err_str = _fmt(total_err / total_records, ".1%") if total_records > 0 else "N/A"
-
-    # CSS stored as a plain string so curly braces need no escaping.
-    css = (
-        "*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }\n"
-        "body { background: #0a0a0f; color: #f1f5f9; font-family: -apple-system, 'SF Pro Display', 'SF Pro Text', BlinkMacSystemFont, sans-serif; font-size: 14px; line-height: 1.6; }\n"
-        "aside { position: fixed; top: 0; left: 0; width: 220px; height: 100vh; background: #0d0d14; border-right: 1px solid #1e1e2e; padding: 24px 0; z-index: 100; overflow-y: auto; }\n"
-        ".sidebar-brand { padding: 0 20px 20px; border-bottom: 1px solid #1e1e2e; margin-bottom: 16px; }\n"
-        ".sidebar-brand h1 { font-size: 13px; font-weight: 700; color: #f1f5f9; letter-spacing: 0.3px; }\n"
-        ".sidebar-brand p { font-size: 11px; color: #475569; margin-top: 2px; }\n"
-        ".nav-link { display: block; padding: 8px 20px; color: #94a3b8; text-decoration: none; font-size: 13px; border-left: 2px solid transparent; transition: color 0.2s, border-left-color 0.2s; }\n"
-        ".nav-link:hover { color: #f1f5f9; }\n"
-        ".nav-link.active { color: #7c3aed; border-left-color: #7c3aed; }\n"
-        "main { margin-left: 220px; padding: 32px 32px 60px; max-width: 1200px; }\n"
-        ".page-header { margin-bottom: 28px; }\n"
-        ".page-header h1 { font-size: 1.6rem; font-weight: 700; color: #f1f5f9; }\n"
-        ".page-header p { font-size: 13px; color: #475569; margin-top: 4px; }\n"
-        ".kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 28px; }\n"
-        ".kpi { background: #111118; border: 1px solid #1e1e2e; border-top: 2px solid #7c3aed; border-radius: 10px; padding: 18px; transition: border-color 0.2s; animation: cardIn 0.4s ease-out both; }\n"
-        ".kpi:hover { border-color: #7c3aed; }\n"
-        ".kpi .icon { font-size: 18px; margin-bottom: 8px; }\n"
-        ".kpi .lbl { font-size: 11px; color: #475569; text-transform: uppercase; letter-spacing: 0.6px; }\n"
-        ".kpi .val { font-size: 1.6rem; font-weight: 700; color: #f1f5f9; margin-top: 4px; }\n"
-        ".kpi .sub { font-size: 11px; color: #94a3b8; margin-top: 2px; }\n"
-        ".card { background: #111118; border: 1px solid #1e1e2e; border-top: 2px solid; border-image: linear-gradient(90deg, #7c3aed, #2563eb) 1; border-radius: 10px; padding: 24px; margin-bottom: 24px; animation: cardIn 0.4s ease-out both; }\n"
-        ".card h2 { font-size: 1rem; font-weight: 700; color: #f1f5f9; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid #1e1e2e; }\n"
-        ".card h3 { font-size: 0.875rem; font-weight: 600; color: #94a3b8; margin: 20px 0 10px; text-transform: uppercase; letter-spacing: 0.4px; }\n"
-        ".table-wrap { overflow-x: auto; }\n"
-        "table { width: 100%; border-collapse: collapse; font-size: 13px; }\n"
-        "th { background: #1e1e2e; color: #94a3b8; padding: 10px 12px; text-align: left; font-weight: 600; white-space: nowrap; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }\n"
-        "tr:nth-child(even) td { background: #0f0f16; }\n"
-        "tr:nth-child(odd) td { background: #111118; }\n"
-        "tr:hover td { background: #1a1a2a; }\n"
-        "td { padding: 9px 12px; border-bottom: 1px solid #1a1a2a; white-space: nowrap; color: #f1f5f9; }\n"
-        "td.num { text-align: right; font-family: 'SF Mono', 'Fira Code', monospace; font-variant-numeric: tabular-nums; }\n"
-        ".note { color: #475569; font-size: 12px; margin-top: 10px; font-style: italic; }\n"
-        ".slo-badges { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }\n"
-        ".slo-badge { background: #1e1e2e; border: 1px solid #2a2a3a; border-radius: 8px; padding: 10px 16px; }\n"
-        ".slo-badge .lbl { font-size: 10px; color: #475569; text-transform: uppercase; letter-spacing: 0.5px; }\n"
-        ".slo-badge .val { font-size: 1.15rem; font-weight: 700; margin-top: 2px; }\n"
-        ".bar-track { background: #1e1e2e; border-radius: 4px; height: 10px; margin: 4px 0 8px; overflow: hidden; }\n"
-        ".bar-fill { height: 100%; border-radius: 4px; width: 0; transition: width 1s ease-out; }\n"
-        ".cache-row { margin-bottom: 12px; }\n"
-        ".cache-row .clbl { font-size: 12px; color: #94a3b8; margin-bottom: 4px; display: flex; justify-content: space-between; }\n"
-        "footer { margin-left: 220px; text-align: center; color: #475569; font-size: 11px; padding: 24px 32px; border-top: 1px solid #1e1e2e; }\n"
-        "@keyframes cardIn { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }\n"
-        "@keyframes barGrow { from { transform: scaleY(0); } to { transform: scaleY(1); } }\n"
-        ".bar-anim { transform-box: fill-box; transform-origin: 50% 100%; animation: barGrow 0.6s ease-out both; }\n"
-        "@media (max-width: 900px) { aside { display: none; } main { margin-left: 0; } footer { margin-left: 0; } .kpi-grid { grid-template-columns: repeat(2, 1fr); } }\n"
-    )
-
-    def _ec(rate):
-        if rate < 0.05:
-            return "#10b981"
-        elif rate < 0.20:
-            return "#f59e0b"
-        return "#ef4444"
-
-    # --- Dashboard 1 table rows ---
-    d1_rows = ""
-    for i, row in enumerate(dashboard_1):
-        ec = _ec(row["error_rate"])
-        d1_rows += (
-            f'<tr>'
-            f"<td>{row['engine']}</td><td>{row['quantization']}</td>"
-            f'<td class="num">{row["concurrency"]}</td>'
-            f'<td class="num">{row["request_count"]}</td>'
-            f'<td class="num">{_fmt(row["mean_ttft"])}</td>'
-            f'<td class="num">{_fmt(row["p95_ttft"])}</td>'
-            f'<td class="num">{_fmt(row["mean_latency_ms"], ".1f")}</td>'
-            f'<td class="num">{_fmt(row["p95_latency_ms"], ".1f")}</td>'
-            f'<td class="num">{_fmt(row["throughput_50tok_tps"], ".1f")}</td>'
-            f'<td class="num">{_fmt(row["cost_per_1k_tokens"], ".6f")}</td>'
-            f'<td class="num" style="color:{ec};font-weight:bold">{_fmt(row["error_rate"], ".1%")}</td>'
-            "</tr>\n"
-        )
-
-    # --- Dashboard 1 grouped bar chart: p50 and p95 latency per engine ---
-    engine_labels = []
-    p50_vals = []
-    p95_vals = []
-    for r in dashboard_1:
-        label = f"{r['engine'][:12]} c={r['concurrency']}"
-        engine_labels.append(label)
-        p50_vals.append(r["mean_latency_ms"] or 0)
-        p95_vals.append(r["p95_latency_ms"] or 0)
-
-    if engine_labels:
-        max_val = max(max(p50_vals), max(p95_vals), 1)
-        n = len(engine_labels)
-        label_h = 60
-        chart_h = 200
-        bar_w = 18
-        group_w = 55
-        padding_l = 50
-        total_w = padding_l + n * group_w + 40
-        total_h = chart_h + label_h + 30
-        svg_bars = ""
-        for i, lbl in enumerate(engine_labels):
-            gx = padding_l + i * group_w
-            b50h = int((p50_vals[i] / max_val) * chart_h)
-            b95h = int((p95_vals[i] / max_val) * chart_h)
-            delay50 = 0.1 + i * 0.08
-            delay95 = 0.15 + i * 0.08
-            svg_bars += (
-                f'<rect class="bar-anim" x="{gx}" y="{chart_h - b50h + 10}" width="{bar_w}" height="{b50h}" fill="#2563eb" rx="2" style="animation-delay:{delay50:.2f}s"/>'
-                f'<rect class="bar-anim" x="{gx + bar_w + 2}" y="{chart_h - b95h + 10}" width="{bar_w}" height="{b95h}" fill="#7c3aed" rx="2" style="animation-delay:{delay95:.2f}s"/>'
-                f'<text x="{gx + bar_w}" y="{chart_h + 26}" text-anchor="middle" fill="#94a3b8" font-size="9" transform="rotate(-30,{gx + bar_w},{chart_h + 26})">{lbl}</text>'
-            )
-        y_labels = ""
-        for tick in [0, 25, 50, 75, 100]:
-            y = 10 + chart_h - int(tick / 100 * chart_h)
-            ms_val = int(tick / 100 * max_val)
-            y_labels += (
-                f'<line x1="{padding_l - 4}" y1="{y}" x2="{padding_l + n * group_w + 20}" y2="{y}" stroke="#1e1e2e" stroke-width="1"/>'
-                f'<text x="{padding_l - 8}" y="{y + 4}" text-anchor="end" fill="#475569" font-size="9">{ms_val}</text>'
-            )
-        legend = (
-            f'<rect x="{padding_l}" y="{total_h - 14}" width="10" height="10" fill="#2563eb" rx="2"/>'
-            f'<text x="{padding_l + 14}" y="{total_h - 5}" fill="#94a3b8" font-size="10">p50 latency (ms)</text>'
-            f'<rect x="{padding_l + 110}" y="{total_h - 14}" width="10" height="10" fill="#7c3aed" rx="2"/>'
-            f'<text x="{padding_l + 124}" y="{total_h - 5}" fill="#94a3b8" font-size="10">p95 latency (ms)</text>'
-        )
-        d1_chart = (
-            '<div style="overflow-x:auto;margin-top:16px">'
-            f'<svg viewBox="0 0 {total_w} {total_h + 20}" xmlns="http://www.w3.org/2000/svg" style="width:100%;max-width:{total_w}px">'
-            f'{y_labels}{svg_bars}{legend}'
-            "</svg></div>"
-        )
-    else:
-        d1_chart = ""
-
-    # --- Throughput sparkline ---
-    spark_items = [(f"{r['engine'][:14]} c={r['concurrency']}", r["throughput_50tok_tps"] or 0) for r in dashboard_1]
-    max_tps = max((v for _, v in spark_items), default=1) or 1
-    spark_html = ""
-    for lbl, tps in spark_items:
-        pct = int(tps / max_tps * 100)
-        spark_html += (
-            f'<div class="cache-row"><div class="clbl"><span>{lbl}</span><span style="color:#0891b2;font-weight:600">{tps:.1f} tps</span></div>'
-            f'<div class="bar-track"><div class="bar-fill" data-w="{pct}" style="background:#0891b2"></div></div></div>\n'
-        )
-
-    # --- Dashboard 2A ---
     if dashboard_2_semantic:
-        s = dashboard_2_semantic
-        sem_hit_pct = int((s["hit_rate"] or 0) * 100)
-        rows_2a = ""
-        for lbl, val in [
-            ("Total Lookups", str(s["total_lookups"])),
-            ("Hit Count", str(s["hit_count"])),
-            ("Miss Count", str(s["miss_count"])),
-            ("Hit Rate", _fmt(s["hit_rate"], ".1%")),
-            ("Mean Lookup Latency", _fmt(s["mean_lookup_latency_ms"], ".2f") + " ms"),
-            ("p95 Lookup Latency", _fmt(s["p95_lookup_latency_ms"], ".2f") + " ms"),
-            ("Mean Latency (Hits)", _fmt(s["mean_hit_latency_ms"], ".2f") + " ms"),
-            ("Mean Latency (Misses)", _fmt(s["mean_miss_latency_ms"], ".2f") + " ms"),
-        ]:
-            rows_2a += f'<tr><td>{lbl}</td><td class="num">{val}</td></tr>\n'
-        d2a_table = "<table><tr><th>Metric</th><th>Value</th></tr>\n" + rows_2a + "</table>\n"
-        d2a_bar = (
-            f'<div class="cache-row" style="margin-top:12px"><div class="clbl"><span>Semantic Hit Rate</span><span style="color:#0891b2;font-weight:600">{_fmt(s["hit_rate"], ".1%")}</span></div>'
-            f'<div class="bar-track"><div class="bar-fill" data-w="{sem_hit_pct}" style="background:#0891b2"></div></div></div>'
-        )
-        d2a = d2a_table + d2a_bar + '<p class="note">Source: semantic_cache_events.jsonl</p>'
-    else:
-        d2a = '<p class="note">Data not available - semantic_cache_events.jsonl not found.</p>'
+        cache = dashboard_2_semantic
+        tables.append({
+            "title": "Saved answers (semantic cache)",
+            "columns": ["Measure", "Value"],
+            "rows": [
+                ["Questions looked up", str(cache["total_lookups"])],
+                ["Answered from the cache", str(cache["hit_count"])],
+                ["Sent to an engine", str(cache["miss_count"])],
+                ["Hit rate", _fmt(cache["hit_rate"], ".1%")],
+                ["Mean lookup time", _fmt(cache["mean_lookup_latency_ms"], ".2f") + " ms"],
+                ["p95 lookup time", _fmt(cache["p95_lookup_latency_ms"], ".2f") + " ms"],
+                ["Mean lookup time, hits", _fmt(cache["mean_hit_latency_ms"], ".2f") + " ms"],
+                ["Mean lookup time, misses", _fmt(cache["mean_miss_latency_ms"], ".2f") + " ms"],
+            ],
+            "notes": [],
+        })
 
-    # --- Dashboard 2B ---
     if dashboard_2_prefix:
-        p = dashboard_2_prefix
-        pfx_hit_pct = int((p["hit_rate"] or 0) * 100)
-        rows_2b = ""
-        for lbl, val in [
-            ("Total Requests", str(p["total_requests"])),
-            ("Prefix Hit Count", str(p["hit_count"])),
-            ("Prefix Miss Count", str(p["miss_count"])),
-            ("Prefix Hit Rate", _fmt(p["hit_rate"], ".1%")),
-            ("Mean Tokens Saved per Hit", _fmt(p["mean_tokens_saved_per_hit"], ".1f")),
-            ("Mean TTFT (Hits)", _fmt(p["mean_ttft_hit"], ".3f") + " s"),
-            ("Mean TTFT (Misses)", _fmt(p["mean_ttft_miss"], ".3f") + " s"),
-            ("TTFT Reduction", _fmt(p["ttft_reduction_pct"], ".1f") + "%"),
-        ]:
-            rows_2b += f'<tr><td>{lbl}</td><td class="num">{val}</td></tr>\n'
-        d2b_table = "<table><tr><th>Metric</th><th>Value</th></tr>\n" + rows_2b + "</table>\n"
-        d2b_bar = (
-            f'<div class="cache-row" style="margin-top:12px"><div class="clbl"><span>Prefix Hit Rate</span><span style="color:#7c3aed;font-weight:600">{_fmt(p["hit_rate"], ".1%")}</span></div>'
-            f'<div class="bar-track"><div class="bar-fill" data-w="{pfx_hit_pct}" style="background:#7c3aed"></div></div></div>'
-        )
-        d2b = d2b_table + d2b_bar + '<p class="note">Source: batch_events.jsonl (prefix_stats sub-records)</p>'
-    else:
-        d2b = '<p class="note">Data not available - batch_events.jsonl not found or contains no prefix_stats.</p>'
+        prefix = dashboard_2_prefix
+        tables.append({
+            "title": "Reused prompt starts (prefix cache)",
+            "columns": ["Measure", "Value"],
+            "rows": [
+                ["Requests", str(prefix["total_requests"])],
+                ["Reused a prompt start", str(prefix["hit_count"])],
+                ["Did not", str(prefix["miss_count"])],
+                ["Hit rate", _fmt(prefix["hit_rate"], ".1%")],
+                ["Mean tokens saved per hit", _fmt(prefix["mean_tokens_saved_per_hit"], ".1f")],
+                ["Mean first word, hits", _fmt(prefix["mean_ttft_hit"]) + " s"],
+                ["Mean first word, misses", _fmt(prefix["mean_ttft_miss"]) + " s"],
+            ],
+            "notes": [
+                f"The two first-word times cannot be compared fairly: only {prefix['miss_count']} "
+                "request(s) did not reuse a prompt start."
+            ],
+        })
 
-    # --- Dashboard 4 table rows ---
-    d4_rows = ""
-    for row in dashboard_4["by_group"]:
-        sc = "#10b981" if row["slo_met"] else "#ef4444"
-        sl = "&#10003;" if row["slo_met"] else "&#10007;"
-        d4_rows += (
-            f'<tr>'
-            f"<td>{row['engine']}</td><td>{row['quantization']}</td>"
-            f'<td class="num">{row["concurrency"]}</td>'
-            f'<td class="num">{_fmt(row["p95_ttft"])}</td>'
-            f'<td class="num">{row["slo_target"]}</td>'
-            f'<td class="num" style="color:{sc};font-weight:bold;font-size:16px">{sl}</td>'
-            "</tr>\n"
-        )
-
-    slo_color = "#10b981" if overall["slo_met"] else "#ef4444"
-    slo_label = "MET" if overall["slo_met"] else "MISSED"
-
-    # --- Circular SLO gauge SVG ---
-    consumed = (overall["error_budget_consumed"] or 0.0) * 100
-    consumed_clamped = min(consumed, 100)
-    gc = "#10b981" if consumed_clamped < 50 else ("#f59e0b" if consumed_clamped < 90 else "#ef4444")
-    r_val = 78
-    circ = 2 * 3.14159 * r_val
-    dash_used = circ * consumed_clamped / 100
-    gauge = (
-        '<div style="display:flex;align-items:center;gap:24px;margin:12px 0">'
-        '<svg viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" style="width:140px;height:140px">'
-        f'<circle cx="100" cy="100" r="{r_val}" fill="none" stroke="#1e1e2e" stroke-width="14"/>'
-        f'<circle cx="100" cy="100" r="{r_val}" fill="none" stroke="{gc}" stroke-width="14"'
-        f' stroke-dasharray="{dash_used:.1f} {circ:.1f}" stroke-linecap="round"'
-        f' transform="rotate(-90 100 100)"/>'
-        f'<text x="100" y="96" text-anchor="middle" fill="#f1f5f9" font-size="22" font-weight="700">{consumed_clamped:.0f}%</text>'
-        f'<text x="100" y="116" text-anchor="middle" fill="#475569" font-size="11">consumed</text>'
-        "</svg>"
-        f'<div><p style="color:#94a3b8;font-size:13px">Error budget</p>'
-        f'<p style="color:{gc};font-size:1.4rem;font-weight:700">{100 - consumed_clamped:.1f}% remaining</p>'
-        f'<p style="color:#475569;font-size:12px;margin-top:4px">{consumed:.1f}% of budget consumed</p></div>'
-        "</div>"
-    )
-
-    # --- Dashboard 3: quantization quality drift ---
     if dashboard_3:
-        d3_rows = ""
-        d3_bars = ""
-        for row in dashboard_3["rows"]:
-            eng_lbl = row.get("display_engine", row["engine"])
-            if row.get("is_invalid"):
-                d3_rows += (
-                    "<tr>"
-                    f"<td>{html.escape(eng_lbl)}</td><td>{html.escape(row['quantization'])}</td>"
-                    f'<td class="num">{row["prompt_count"]}</td>'
-                    '<td class="num" style="color:#ef4444;font-style:italic">not scored</td>'
-                    '<td class="num" style="color:#ef4444;font-style:italic">not scored</td>'
-                    '<td class="num" style="color:#ef4444;font-style:italic">not scored</td>'
-                    '<td class="num" style="color:#ef4444;font-style:italic">not scored</td>'
-                    "</tr>\n"
-                )
-            else:
-                warn = "#f59e0b" if row["below_threshold"] else "#10b981"
-                d3_rows += (
-                    "<tr>"
-                    f"<td>{html.escape(eng_lbl)}</td><td>{html.escape(row['quantization'])}</td>"
-                    f'<td class="num">{row["prompt_count"]}</td>'
-                    f'<td class="num">{_fmt(row["mean_cosine"], ".4f")}</td>'
-                    f'<td class="num">{_fmt(row["min_cosine"], ".4f")}</td>'
-                    f'<td class="num">{_fmt(row["p5_cosine"], ".4f")}</td>'
-                    f'<td class="num" style="color:{warn};font-weight:bold">{row["below_threshold"]}</td>'
-                    "</tr>\n"
-                )
-                pct = max(0, min(int(row["mean_cosine"] * 100), 100))
-                d3_bars += (
-                    f'<div class="cache-row"><div class="clbl"><span>{html.escape(eng_lbl)} mean cosine</span>'
-                    f'<span style="color:#7c3aed;font-weight:600">{_fmt(row["mean_cosine"], ".4f")}</span></div>'
-                    f'<div class="bar-track"><div class="bar-fill" data-w="{pct}" style="background:#7c3aed"></div></div></div>\n'
-                )
-        d3_low_rows = ""
-        for row in dashboard_3["rows"]:
-            eng_lbl = row.get("display_engine", row["engine"])
-            for rank, low in enumerate(row["lowest"], start=1):
-                d3_low_rows += (
-                    "<tr>"
-                    f"<td>{html.escape(eng_lbl)}</td>"
-                    f'<td class="num">{rank}</td>'
-                    f"<td>{html.escape(str(low['prompt_id']))}</td>"
-                    f'<td class="num">{_fmt(low["cosine_similarity"], ".4f")}</td>'
-                    f"<td>{html.escape(low['prompt_snippet'])}</td>"
-                    "</tr>\n"
-                )
-        d3_notes_html = "".join(f'      <p class="note">{html.escape(note)}</p>\n' for note in DRIFT_NOTES)
-        d3_html = (
-            '<div class="table-wrap"><table>\n'
-            "        <tr><th>Engine</th><th>Quant</th><th>Prompts</th><th>Mean Cosine</th>"
-            f"<th>Min Cosine</th><th>p5 Cosine</th><th>Prompts &lt; {dashboard_3['threshold']:.2f}</th></tr>\n"
-            f"        {d3_rows}"
-            "      </table></div>\n"
-            f"      {d3_bars}"
-            "      <h3>3 Lowest-Scoring Prompts per Engine</h3>\n"
-            '      <div class="table-wrap"><table>\n'
-            "        <tr><th>Engine</th><th>Rank</th><th>Prompt ID</th><th>Cosine</th><th>Prompt (first 70 chars)</th></tr>\n"
-            f"        {d3_low_rows}"
-            "      </table></div>\n"
-            f"{d3_notes_html}"
-        )
-    else:
-        d3_html = f'<p class="note">Data not available - {DRIFT_RESULTS_PATH} not found or empty.</p>'
+        tables.append({
+            "title": "Answer quality",
+            "columns": ["Engine", "Compression", "Questions", "Mean similarity", "Lowest", "p5",
+                        f"Below {dashboard_3['threshold']:.2f}"],
+            "rows": [_quality_table_row(row) for row in dashboard_3["rows"]],
+            "notes": list(DRIFT_NOTES),
+        })
 
-    # --- Appendix A1 rows (cap at 50) ---
-    a1_rows = ""
-    for row in appendix["a1"][:50]:
-        a1_rows += (
-            f'<tr>'
-            f'<td class="num">{_fmt(row["timestamp"], ".2f")}</td>'
-            f'<td class="num">{row["allocated_blocks"]}</td>'
-            f'<td class="num">{row["free_blocks"]}</td>'
-            f'<td class="num">{_fmt(row["fragmentation_ratio"], ".4f")}</td>'
-            "</tr>\n"
-        )
-    a1_note = f" (first 50 of {len(appendix['a1'])})" if len(appendix["a1"]) > 50 else ""
+    tables.append({
+        "title": "First-word target",
+        "columns": ["Engine", "Compression", "Users", "p95 first word (s)", "Target (s)", "Met"],
+        "rows": [
+            [
+                row["engine"], row["quantization"], str(row["concurrency"]), _fmt(row["p95_ttft"]),
+                str(row["slo_target"]), "Yes" if row["slo_met"] else "No",
+            ]
+            for row in dashboard_4["by_group"]
+        ],
+        "notes": [dashboard_4["overall"]["free_tier_note"]],
+    })
+    return tables
 
-    # --- Appendix A2 rows ---
-    a2_rows = ""
-    for row in appendix["a2"][:50]:
-        a2_rows += (
-            f'<tr>'
-            f'<td class="num">{_fmt(row["timestamp"], ".2f")}</td>'
-            f'<td class="num">{row["active_requests"]}</td>'
-            f'<td class="num">{row["tokens_processed"]}</td>'
-            "</tr>\n"
-        )
-    a2_note = f" (first 50 of {len(appendix['a2'])})" if len(appendix["a2"]) > 50 else ""
 
-    js = (
-        "document.querySelectorAll('.bar-fill[data-w]').forEach(el=>{"
-        "setTimeout(()=>{el.style.width=el.dataset.w+'%'},100)});\n"
-        "document.querySelectorAll('.kpi .val[data-v]').forEach(el=>{"
-        "const end=parseFloat(el.dataset.v),isInt=Number.isInteger(end),dec=el.dataset.dec||'0';"
-        "const t0=performance.now();"
-        "const step=ts=>{const p=Math.min((ts-t0)/800,1),v=end*p;"
-        "el.textContent=isInt?Math.round(v):v.toFixed(dec);"
-        "if(p<1)requestAnimationFrame(step)};requestAnimationFrame(step)});\n"
-        "const obs=new IntersectionObserver(es=>es.forEach(e=>{"
-        "document.querySelectorAll('.nav-link').forEach(a=>a.classList.toggle('active',a.getAttribute('href')==='#'+e.target.id&&e.isIntersecting))"
-        "}),{threshold:0.3});\n"
-        "document.querySelectorAll('section[id]').forEach(s=>obs.observe(s));\n"
-    )
+def _quality_table_row(row):
+    """Returns one row of the quality table. An invalid engine shows "not scored" for every score."""
+    first_cells = [row["display_engine"], row["quantization"], str(row["prompt_count"])]
+    if row["is_invalid"]:
+        return first_cells + ["not scored"] * 4
+    return first_cells + [
+        _fmt(row["mean_cosine"], ".4f"),
+        _fmt(row["min_cosine"], ".4f"),
+        _fmt(row["p5_cosine"], ".4f"),
+        str(row["below_threshold"]),
+    ]
 
-    return (
-        "<!DOCTYPE html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '<meta charset="UTF-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
-        "<title>Landauer's Limit - Phase 8 Telemetry</title>\n"
-        f"<style>\n{css}</style>\n"
-        "</head>\n"
-        "<body>\n"
-        "<aside>\n"
-        "  <div class=\"sidebar-brand\">\n"
-        "    <h1>Landauer's Limit</h1>\n"
-        "    <p>Phase 8 Telemetry</p>\n"
-        "  </div>\n"
-        '  <a class="nav-link" href="#overview">Overview</a>\n'
-        '  <a class="nav-link" href="#dashboard-1">Dashboard 1</a>\n'
-        '  <a class="nav-link" href="#dashboard-2">Dashboard 2</a>\n'
-        '  <a class="nav-link" href="#dashboard-3">Dashboard 3</a>\n'
-        '  <a class="nav-link" href="#dashboard-4">Dashboard 4</a>\n'
-        '  <a class="nav-link" href="#appendix">Appendix</a>\n'
-        '  <a class="nav-link" href="#data-notes">Data Notes</a>\n'
-        "</aside>\n"
-        "<main>\n"
-        '  <div class="page-header">\n'
-        "    <h1>Phase 8 Telemetry Dashboard</h1>\n"
-        f'    <p>Generated {now}</p>\n'
-        "  </div>\n"
-        '  <section id="overview">\n'
-        '    <div class="kpi-grid">\n'
-        f'      <div class="kpi" style="animation-delay:0s"><div class="icon">&#9672;</div><div class="lbl">Total Records</div><div class="val" data-v="{total_records}">{total_records}</div><div class="sub">baseline requests</div></div>\n'
-        f'      <div class="kpi" style="animation-delay:0.1s"><div class="icon">&#11041;</div><div class="lbl">Engine Groups</div><div class="val" data-v="{engine_groups_count}">{engine_groups_count}</div><div class="sub">configurations</div></div>\n'
-        f'      <div class="kpi" style="animation-delay:0.2s"><div class="icon">&#9650;</div><div class="lbl">Overall p95 TTFT</div><div class="val">{overall_p95_str}</div><div class="sub">time-to-first-token</div></div>\n'
-        f'      <div class="kpi" style="animation-delay:0.3s"><div class="icon">&#9678;</div><div class="lbl">Error Rate</div><div class="val">{overall_err_str}</div><div class="sub">across all engines</div></div>\n'
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="dashboard-1">\n'
-        '    <div class="card">\n'
-        "      <h2>Dashboard 1 - Compute Engine &amp; Quantization Matrix</h2>\n"
-        '      <div class="table-wrap"><table>\n'
-        "        <tr><th>Engine</th><th>Quant</th><th>Concurrency</th><th>Requests</th>"
-        "<th>Mean TTFT (s)</th><th>p95 TTFT (s)</th>"
-        "<th>Mean Lat (ms)</th><th>p95 Lat (ms)</th>"
-        '<th title="throughput_50tok_tps">Throughput (50-tok)</th>'
-        f'<th>{html.escape(_cost_column_title(pricing))}</th><th>Error Rate</th></tr>\n'
-        f"        {d1_rows}"
-        "      </table></div>\n"
-        f"      {d1_chart}\n"
-        "      <h3>Throughput Comparison</h3>\n"
-        f"      {spark_html}\n"
-        '      <p class="note">Throughput estimated as max_tokens=50 / latency_s. ITL not recorded in telemetry.</p>\n'
-        f'      <p class="note">{html.escape(_cost_note(pricing))}</p>\n'
-        f'      <p class="note">{html.escape(LLAMACPP_NOTE)}</p>\n'
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="dashboard-2">\n'
-        '    <div class="card">\n'
-        "      <h2>Dashboard 2 - Semantic Cache &amp; Prefix Cache Efficiency</h2>\n"
-        "      <h3>2A: Semantic Cache (Phase 4 - FAISS Dual-Lock)</h3>\n"
-        f'      <div class="table-wrap">{d2a}</div>\n'
-        "      <h3>2B: Prefix Cache (Phase 6d - KV Block Hash Reuse)</h3>\n"
-        f'      <div class="table-wrap">{d2b}</div>\n'
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="dashboard-3">\n'
-        '    <div class="card">\n'
-        "      <h2>Dashboard 3 - Quantization Quality Drift</h2>\n"
-        f"      {d3_html}\n"
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="dashboard-4">\n'
-        '    <div class="card">\n'
-        "      <h2>Dashboard 4 - SLO &amp; Error Budget</h2>\n"
-        '      <div class="slo-badges">\n'
-        f'        <div class="slo-badge"><div class="lbl">Sample Count</div><div class="val">{overall["sample_count"]}</div></div>\n'
-        f'        <div class="slo-badge"><div class="lbl">Observed p95 TTFT</div><div class="val">{_fmt(overall["observed_p95_ttft"])} s</div></div>\n'
-        f'        <div class="slo-badge"><div class="lbl">SLO Target</div><div class="val">{overall["slo_target"]} s</div></div>\n'
-        f'        <div class="slo-badge"><div class="lbl">SLO Status</div><div class="val" style="color:{slo_color}">{slo_label}</div></div>\n'
-        "      </div>\n"
-        f"      {gauge}\n"
-        "      <h3>Per-Combination Attainment</h3>\n"
-        '      <div class="table-wrap"><table>\n'
-        "        <tr><th>Engine</th><th>Quant</th><th>Concurrency</th>"
-        "<th>p95 TTFT (s)</th><th>SLO Target (s)</th><th>Met?</th></tr>\n"
-        f"        {d4_rows}"
-        "      </table></div>\n"
-        f'      <p class="note">{overall["free_tier_note"]}</p>\n'
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="appendix">\n'
-        '    <div class="card">\n'
-        "      <h2>Appendix</h2>\n"
-        f"      <h3>A1: KV Fragmentation Over Time (Phase 6c proof data){a1_note}</h3>\n"
-        '      <div class="table-wrap"><table>\n'
-        "        <tr><th>Timestamp (unix)</th><th>Allocated Blocks</th>"
-        "<th>Free Blocks</th><th>Fragmentation Ratio</th></tr>\n"
-        f"        {a1_rows}"
-        "      </table></div>\n"
-        f"      <h3>A2: Batch Size Over Time (Phase 6b proof data){a2_note}</h3>\n"
-        '      <div class="table-wrap"><table>\n'
-        "        <tr><th>Timestamp (unix)</th><th>Active Requests</th><th>Tokens Processed</th></tr>\n"
-        f"        {a2_rows}"
-        "      </table></div>\n"
-        "    </div>\n"
-        "  </section>\n"
-        '  <section id="data-notes">\n'
-        '    <div class="card" style="border-image:none;border-top:2px solid #f59e0b">\n'
-        '      <h2 style="color:#f59e0b">Data Notes</h2>\n'
-        '      <ul style="padding-left:1.4em;color:#94a3b8;line-height:1.9">\n'
-        "        <li>Throughput is estimated at max_tokens=50 per request &mdash; reflects benchmark conditions, not open-ended generation.</li>\n"
-        "        <li>custom_runtime completed benchmark runs with 0.0% error rate; its TTFT was measured in Dashboard 1 (mean 0.762s at c=1, 3.071s at c=10), but its output text in Dashboard 3 is marked INVALID / not scored due to engine token corruption.</li>\n"
-        f"        <li>Semantic cache data: n={dashboard_2_semantic['total_lookups'] if dashboard_2_semantic else 0} lookups. Prefix cache data: n={dashboard_2_prefix['total_requests'] if dashboard_2_prefix else 0} requests. Values computed directly from benchmark event logs.</li>\n"
-        "        <li>All numbers are computed directly from raw telemetry JSONL files. No values are fabricated or estimated beyond what is noted above.</li>\n"
-        "      </ul>\n"
-        "    </div>\n"
-        "  </section>\n"
-        "</main>\n"
-        f"<footer>Landauer's Limit &middot; Phase 8 Telemetry &middot; Generated {now} &middot; {total_records} records &middot; {engine_groups_count} engines</footer>\n"
-        f"<script>{js}</script>\n"
-        "</body>\n"
-        "</html>"
-    )
+
+def build_series(appendix):
+    """
+    Prepares the two appendix time series as line charts for report.html.
+
+    Each point is [seconds since the first event, value]. A series without data is left out.
+    """
+    definitions = [
+        ("a1", "fragmentation_ratio", "Wasted space in the custom runtime's memory blocks (0 to 1)"),
+        ("a2", "active_requests", "Requests the custom runtime worked on together"),
+    ]
+    series = []
+    for key, field, title in definitions:
+        rows = [row for row in appendix[key] if row["timestamp"] is not None and row[field] is not None]
+        if rows:
+            first_time = rows[0]["timestamp"]
+            points = [[round(row["timestamp"] - first_time, 3), round(row[field], 4)] for row in rows]
+            series.append({"title": title, "points": points})
+    return series
 
 
 # ---------------------------------------------------------------------------
@@ -1541,8 +1193,26 @@ def main():
         fh.write(report)
     print(report)
 
-    # Also write a self-contained HTML dashboard.
-    html_content = render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3, generated_at=generated_at, pricing=pricing)
+    # The interactive page is built from the same results as the Markdown above.
+    dashboard_data = build_dashboard_data(
+        input_dir=input_dir,
+        records=records,
+        dashboard_1=dashboard_1,
+        dashboard_2_semantic=dashboard_2_semantic,
+        dashboard_2_prefix=dashboard_2_prefix,
+        dashboard_3=dashboard_3,
+        dashboard_4=dashboard_4,
+        drift_rows=read_json_lines(input_dir / DRIFT_RESULTS_PATH),
+        tables=build_tables(
+            dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_3, dashboard_4, pricing
+        ),
+        series=build_series(appendix),
+        pricing=pricing,
+        tokens_per_request=BENCHMARK_TOKENS_PER_REQUEST,
+        generated_at=generated_at,
+        is_error=_is_error,
+    )
+    html_content = render_dashboard(dashboard_data)
     with open(output_dir / "report.html", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(html_content)
     print("report.html written", file=sys.stderr)

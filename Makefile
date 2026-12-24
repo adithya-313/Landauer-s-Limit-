@@ -24,6 +24,7 @@ TYPECHECK_MODULES := \
 	scripts/gen_reproducibility_tables.py \
 	tenant_cache.py \
 	pricing.py \
+	report_dashboard.py \
 	scripts/derive_engine_power.py \
 	start_gateway.py \
 	quota.py \
@@ -45,6 +46,7 @@ CI_TEST_FILES := \
 	tests/test_phase9_pg.py \
 	tests/test_phase9_telemetry.py \
 	tests/test_generate_report.py \
+	tests/test_report_dashboard.py \
 	tests/test_reproduce_report.py \
 	tests/test_model_manifest.py \
 	tests/test_schema_parity.py \
@@ -69,6 +71,7 @@ LINT_FILES := \
 	$(GPU_TEST_FILES) \
 	conftest.py \
 	validate.py \
+	generate_report.py \
 	tests/test_phase6d_1_hashing.py \
 	tests/test_phase6d_2_blocks.py \
 	tests/test_phase6d_3_registry.py \
