@@ -1,17 +1,39 @@
 """
 pricing.py
 ==========
-Pricing configuration loader and energy cost calculation for inference engines.
-Reads electricity rates and estimated engine wattage from config/pricing.yaml.
+Turns electricity use into money, for the live gateway and for benchmark reports.
+
+The electricity rate comes from config/pricing.yaml. There are two ways to get the
+energy that the rate is multiplied by, because the two callers know different things:
+
+- energy_cost() is used by the gateway for each live request. The gateway has no live
+  power reading, so it uses the engine's average wattage from pricing.yaml multiplied
+  by how long the request took. This is an estimate.
+- run_energy_cost() is used by generate_report.py for a finished benchmark run. That run
+  has its own power_draw_<run_id>.log, so the cost comes from the measured watts.
+  read_power_samples() is the single place that knows how to read that log format.
 """
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 import yaml
+
+
+# orchestrator.py starts "nvidia-smi --query-gpu=power.draw --format=csv -l 1". That prints
+# this header once and then one reading per second.
+POWER_LOG_HEADER = "power.draw [W]"
+POWER_SAMPLE_INTERVAL_SECONDS = 1.0
+
+# Line that orchestrator.py writes instead of readings when the machine has no nvidia-smi.
+POWER_LOG_NOT_MEASURED = "N/A (nvidia-smi not found)"
+
+# One kilowatt-hour is 1000 watts for 3600 seconds, which is 3,600,000 joules.
+JOULES_PER_KWH = 3_600_000.0
 
 
 class RateSource(BaseModel):
@@ -121,5 +143,85 @@ def energy_cost(pricing: PricingConfig, engine: str, duration_seconds: float) ->
         raise ValueError(f"Unknown engine '{engine}' not found in pricing.engine_power_watts")
 
     watts = pricing.engine_power_watts[engine]
-    kwh = (watts * duration_seconds) / 3_600_000.0
+    kwh = (watts * duration_seconds) / JOULES_PER_KWH
     return float(kwh * pricing.electricity_rate_per_kwh)
+
+
+def read_power_samples(path: str | Path) -> list[float]:
+    """
+    Reads the GPU power readings that were recorded during one benchmark run.
+
+    The file is a power_draw_<run_id>.log written by orchestrator.py. It has one header
+    line and then one reading per second, such as "67.95 W".
+
+    Inputs:
+    - path: Path to the power log.
+
+    Returns:
+    - The readings in watts, in file order. The list is empty when the log holds the
+      "nvidia-smi not found" placeholder, which means power was never measured. Callers
+      must treat an empty list as "unknown" and not as "zero energy".
+
+    Errors:
+    - Raises ValueError naming the file and line number for any other text. Skipping an
+      unreadable line would drop a second of energy and make the run look cheaper than
+      it was.
+    - Raises FileNotFoundError if the log does not exist.
+    """
+    log_path = Path(path)
+    samples: list[float] = []
+
+    with open(log_path, "r", encoding="utf-8") as log_file:
+        for line_number, raw_line in enumerate(log_file, start=1):
+            line = raw_line.strip()
+            if line in ("", POWER_LOG_HEADER, POWER_LOG_NOT_MEASURED):
+                continue
+
+            problem = f"Power log '{log_path}' line {line_number} is not a watt reading: '{line}'"
+            if not line.endswith(" W"):
+                raise ValueError(problem)
+            try:
+                watts = float(line.removesuffix(" W"))
+            except ValueError as exc:
+                raise ValueError(problem) from exc
+
+            # float() also accepts "nan" and "inf", and either one would spoil the whole sum.
+            if not math.isfinite(watts) or watts < 0:
+                raise ValueError(problem)
+            samples.append(watts)
+
+    return samples
+
+
+def run_energy_cost(samples: list[float], rate_per_kwh: float) -> float:
+    """
+    Calculates what the electricity for one measured benchmark run cost.
+
+    A watt is one joule per second. Readings are one second apart, so each reading is
+    treated as the constant power for its own second. Adding up watts times seconds gives
+    joules, which convert to kilowatt-hours and then to money:
+
+        joules = sum(samples) * 1 second
+        kwh    = joules / 3,600,000
+        cost   = kwh * rate_per_kwh
+
+    Inputs:
+    - samples: Power readings in watts from read_power_samples().
+    - rate_per_kwh: Price of one kilowatt-hour.
+
+    Returns:
+    - The cost, in the same currency as rate_per_kwh.
+
+    Errors:
+    - Raises ValueError if samples is empty. No readings means the cost is unknown, and
+      returning 0.0 would report an unmeasured run as free.
+
+    Limitation:
+    - Power changes that happen between two readings are not seen.
+    """
+    if not samples:
+        raise ValueError("samples is empty: the energy cost of an unmeasured run is unknown")
+
+    joules = sum(samples) * POWER_SAMPLE_INTERVAL_SECONDS
+    kwh = joules / JOULES_PER_KWH
+    return kwh * rate_per_kwh

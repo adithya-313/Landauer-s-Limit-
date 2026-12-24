@@ -11,6 +11,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
+
+# This file is run as a script from scripts/, so the repo root must be added to the import
+# path before the shared pricing module can be found.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from pricing import read_power_samples  # noqa: E402
 
 
 def derive_engine_power(archive_dir: Path | str) -> dict[str, tuple[float, int]]:
@@ -22,6 +29,9 @@ def derive_engine_power(archive_dir: Path | str) -> dict[str, tuple[float, int]]
 
     Returns:
     - Dict mapping engine_id to (mean_watts, sample_count).
+
+    Errors:
+    - Raises ValueError (from read_power_samples) if a power log has an unreadable line.
     """
     base = Path(archive_dir)
     power_files = sorted(base.glob("power_draw_*.log"))
@@ -41,14 +51,7 @@ def derive_engine_power(archive_dir: Path | str) -> dict[str, tuple[float, int]]
             metadata = json.loads(first_line)
             engine = metadata["run_metadata"]["engine"]
 
-        samples: list[float] = []
-        with open(power_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.endswith(" W"):
-                    val = float(line.replace(" W", "").strip())
-                    samples.append(val)
-
+        samples = read_power_samples(power_path)
         engine_samples.setdefault(engine, []).extend(samples)
 
     results: dict[str, tuple[float, int]] = {}
