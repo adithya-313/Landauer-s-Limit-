@@ -75,6 +75,15 @@ from tenants import (
 
 # Phase 12: Pricing, Quotas, and Usage Metering
 from pricing import PricingConfig, default_pricing_path, energy_cost, load_pricing
+from tracing import (
+    UNTRACED,
+    EngineSpan,
+    RequestTrace,
+    RequestTracer,
+    TraceMiddleware,
+    create_provider,
+    mark_failed,
+)
 from quota import QuotaManager, estimate_prompt_tokens
 from metering import QuotaEventWriter, UsageEvent, UsageMeter, prepare_tenant_metrics
 
@@ -253,6 +262,12 @@ app.middleware("http")(check_payload_size)
 # is the outermost layer and executes before payload size checks.
 app.middleware("http")(make_api_key_middleware(_tenant_store, _admin_store))
 
+# Phase 13: Tracing. Registered last, so it runs first and also measures authentication.
+_request_tracer = RequestTracer(create_provider())
+app.add_middleware(
+    TraceMiddleware, tracer=_request_tracer, method="POST", path="/v1/chat/completions"
+)
+
 # Phase 9: Wire admin routes with EngineAdmin instance
 _engine_admin = EngineAdmin(
     router=_router,
@@ -324,6 +339,8 @@ async def on_shutdown():
     Closes the Postgres event writer connection pool on server shutdown.
     """
     await _pg_writer.close()
+    # Sends the last spans. This blocks, so it runs in a thread.
+    await asyncio.to_thread(_request_tracer.shutdown)
 
 async def _handle_request(item):
     """
@@ -339,8 +356,17 @@ async def _handle_request(item):
 
     Returns:
     - Nothing directly. Instead, it drops the answer words into the user's mailbox as they are generated.
+
+    Tracing: ends the "admission" stage that the route started (so it includes the time spent
+    waiting in line), then records the "routing" and "engine" stages.
     """
+    request_trace = item.request_trace if item.request_trace is not None else UNTRACED
+    admission_span = item.admission_span
+    if admission_span is None:
+        admission_span = request_trace.start_stage("admission")
+    engine_span: Optional[EngineSpan] = None
     try:
+        admission_span.set_attribute("landauer.queue_wait_seconds", time.time() - item.enqueue_time)
         # --- Phase 7a: Admission control ---
         admission = await admit_request(
             request_id=item.request_id,
@@ -350,7 +376,10 @@ async def _handle_request(item):
             kv_fragmentation=0.0,  # populated by KV manager when available
         )
 
+        admission_span.set_attribute("landauer.admission_decision", admission["decision"])
         if admission["decision"] == "reject":
+            request_trace.refuse(admission_span, admission["reason"])
+            admission_span.end()
             # Return the 429 body as an error event so the streaming generator
             # can surface it to the HTTP client.
             await item.response_queue.put({
@@ -360,6 +389,8 @@ async def _handle_request(item):
             })
             return
 
+        admission_span.end()
+
         # Use the (possibly rerouted) engine_id from the admission decision.
         effective_engine = admission["engine_id"]
 
@@ -367,19 +398,29 @@ async def _handle_request(item):
         # get_circuit_breaker returns the shared breaker for this engine.
         # For generator adapters we cannot wrap the whole async-for in cb.call(),
         # so we record success/failure around the iteration loop.
-        cb = get_circuit_breaker(effective_engine)
-        if cb.is_open():
-            raise RuntimeError(f"CircuitBreaker OPEN for engine '{effective_engine}'")
+        with request_trace.stage("routing", **{
+            "landauer.engine_requested": item.engine,
+            "landauer.engine": effective_engine,
+        }):
+            cb = get_circuit_breaker(effective_engine)
+            if cb.is_open():
+                raise RuntimeError(f"CircuitBreaker OPEN for engine '{effective_engine}'")
 
+        engine_span = request_trace.start_engine(
+            effective_engine, item.max_tokens, estimate_prompt_tokens(item.messages)
+        )
         try:
             async for token in _router.route_request(
                 effective_engine, item.prompt, item.tier, item.max_tokens,
                 getattr(item, "messages", None)
             ):
+                engine_span.mark_piece()
                 await item.response_queue.put({"type": "token", "content": token})
             cb.record_success()
-        except Exception:
+            engine_span.end()
+        except Exception as exc:
             cb.record_failure()
+            engine_span.end(error_type=type(exc).__name__)
             raise
 
         await item.response_queue.put({"type": "done"})
@@ -457,6 +498,15 @@ async def create_chat_completion(
     # Determine authoritative tenant tier and cache mode from authenticated request state
     tenant_id, effective_tier = get_tenant_context(request)
     cache_mode = get_cache_mode(request)
+
+    request_trace: RequestTrace = request.state.trace
+    trace_id = request_trace.trace_id
+    request_trace.describe(**{
+        "landauer.run_id": run_id,
+        "landauer.tenant_id": tenant_id,
+        "landauer.tier": effective_tier,
+        "landauer.engine_requested": requested_engine,
+    })
     if request_body.tier != effective_tier:
         logger.info(
             "Client requested tier '%s', but authoritative tenant tier is '%s'.",
@@ -502,14 +552,17 @@ async def create_chat_completion(
 
     # --- Step 2: Guardrail with fail-open ---
     degraded = False
+    guardrail_span = request_trace.start_stage("guardrail")
     try:
         is_malicious, score = await asyncio.wait_for(
             asyncio.to_thread(_guardrail_instance.check, last_user_message),
             timeout=_guardrail_module.GUARDRAIL_TIMEOUT,
         )
+        guardrail_span.set_attribute("landauer.guardrail.score", float(score))
 
         # Step 3: Malicious -> Hard Halt.
         if is_malicious:
+            request_trace.refuse(guardrail_span, "prompt_injection")
             _safe_dec_inflight()
             return JSONResponse(
                 status_code=400,
@@ -522,6 +575,7 @@ async def create_chat_completion(
     except asyncio.TimeoutError:
         # Phase 7a: Fail-closed — guardrail timed out, reject request.
         _safe_dec_inflight()
+        request_trace.refuse(guardrail_span, "guardrail_timeout")
         logger.warning(
             "Guardrail timeout (%.0f ms) — rejecting for prompt: %.50s",
             _guardrail_module.GUARDRAIL_TIMEOUT * 1000,
@@ -530,17 +584,22 @@ async def create_chat_completion(
         from protective_actions import reject_request
         body = reject_request(reason="Guardrail CPU check exceeded SLA", tier=effective_tier)
         return JSONResponse(status_code=429, content=body)
-    except Exception:
+    except Exception as exc:
         # Fail-open — any unexpected guardrail error, proceed degraded.
         logger.exception("Guardrail error — degrading.")
         degraded = True
+        mark_failed(guardrail_span, type(exc).__name__)
+    finally:
+        guardrail_span.end()
 
     # --- Step 5: Check the semantic cache ---
-    cached_response = await _tenant_cache.check(
-        messages_dicts,
-        tenant_id=tenant_id,
-        cache_mode=cache_mode,
-    )
+    with request_trace.stage("cache", **{"landauer.cache.mode": cache_mode}) as cache_span:
+        cached_response = await _tenant_cache.check(
+            messages_dicts,
+            tenant_id=tenant_id,
+            cache_mode=cache_mode,
+        )
+        cache_span.set_attribute("landauer.cache.hit", cached_response is not None)
 
     # --- Step 6: Cache Hit — return immediately ---
     if cached_response is not None:
@@ -573,6 +632,7 @@ async def create_chat_completion(
             ttft_ms=hit_duration_ms,
             outcome="ok",
             tenant_id=tenant_id,
+            trace_id=trace_id,
         )
         observe_event(hit_event)
         record_event_background(_events_writer, hit_event, _pg_writer)
@@ -609,8 +669,11 @@ async def create_chat_completion(
     else:
         resolved_max_tokens = DEFAULT_MAX_TOKENS  # matches the default of every adapter's generate() and the custom runtime's BatchEngine.submit, so the reservation equals the cap actually requested
 
-    prompt_estimate = estimate_prompt_tokens(messages_dicts)
-    decision = _quota.check_and_reserve(tenant, prompt_estimate, resolved_max_tokens)
+    with request_trace.stage("quota") as quota_span:
+        prompt_estimate = estimate_prompt_tokens(messages_dicts)
+        decision = _quota.check_and_reserve(tenant, prompt_estimate, resolved_max_tokens)
+        if decision.reason is not None:
+            request_trace.refuse(quota_span, decision.reason)
     if not decision.allowed:
         if decision.reason is None:
             raise RuntimeError("Quota refusal must carry a reason")
@@ -623,6 +686,7 @@ async def create_chat_completion(
             spent_today=decision.spent_today,
             spend_cap=decision.spend_cap,
             tokens_per_minute=tenant.tokens_per_minute,
+            trace_id=trace_id,
         )
         return Response(
             content=json.dumps({
@@ -643,7 +707,9 @@ async def create_chat_completion(
     # Build a per-request asyncio.Queue to receive tokens from the background worker.
     # This bridges the gap between the single background worker and this specific HTTP client.
     response_queue: asyncio.Queue[Any] = asyncio.Queue()
-    
+
+    # Ended by the worker in _handle_request, or below if there is no room in the queue.
+    admission_span = request_trace.start_stage("admission")
     try:
         await _request_queue.enqueue(
             engine=requested_engine,
@@ -652,8 +718,12 @@ async def create_chat_completion(
             max_tokens=resolved_max_tokens,
             response_queue=response_queue,
             messages=messages_dicts,
+            request_trace=request_trace,
+            admission_span=admission_span,
         )
     except RuntimeError as e:
+        request_trace.refuse(admission_span, "queue_full")
+        admission_span.end()
         _safe_dec_inflight()
         _quota.settle(tenant, decision.reservation, actual_tokens=0, energy_cost=None)
         # The queue is full, gracefully reject the request immediately rather than blocking
@@ -746,10 +816,14 @@ async def create_chat_completion(
                 timer=stream_timer,
                 outcome="error" if stream_failed else "ok",
                 tenant_id=tenant_id,
+                trace_id=trace_id,
             )
             observe_event(miss_event)
             record_event_background(_events_writer, miss_event, _pg_writer)
             dec_inflight()
+
+            # The answer is complete, so the trace ends here. Saving it in the cache comes later.
+            request_trace.finish(status_code=200, failed=stream_failed)
 
             # Signal the end of the SSE stream.
             yield "data: [DONE]\n\n"
@@ -774,12 +848,13 @@ async def create_chat_completion(
                         "total_tokens": 0,
                     },
                 )
-                await _tenant_cache.insert(
-                    messages_dicts,
-                    response.model_dump(),
-                    tenant_id=tenant_id,
-                    cache_mode=cache_mode,
-                )
+                with request_trace.stage("cache_store"):
+                    await _tenant_cache.insert(
+                        messages_dicts,
+                        response.model_dump(),
+                        tenant_id=tenant_id,
+                        cache_mode=cache_mode,
+                    )
                 logger.info(
                     "Cache inserted for engine='%s' (%d chars).",
                     request_body.engine, len(full_content),

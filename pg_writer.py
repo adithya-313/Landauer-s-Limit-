@@ -16,8 +16,8 @@ logger = logging.getLogger("pg_writer")
 _INSERT_TELEMETRY_SQL = (
     "INSERT INTO telemetry_events ("
     "run_id, timestamp, engine, concurrency, ttft_ms, itl_ms, "
-    "tokens_per_sec, cache_hit, agent_enabled, tenant_id, power_draw_w"
-    ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"
+    "tokens_per_sec, cache_hit, agent_enabled, tenant_id, power_draw_w, trace_id"
+    ") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
 )
 
 _INSERT_USAGE_SQL = (
@@ -165,6 +165,7 @@ class PgEventWriter:
                 event.agent_enabled,
                 event.tenant_id,
                 event.power_draw_w,
+                event.trace_id,
             )
             await asyncio.wait_for(
                 self._pool.execute(_INSERT_TELEMETRY_SQL, *args),

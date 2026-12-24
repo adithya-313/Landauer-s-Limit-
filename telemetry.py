@@ -11,15 +11,14 @@ import threading
 import time
 from typing import Any, Callable, Literal, Optional
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 from prometheus_client import (
-    CONTENT_TYPE_LATEST,
     CollectorRegistry,
     Counter,
     Gauge,
     Histogram,
-    generate_latest,
 )
+from prometheus_client.exposition import choose_encoder
 
 logger = logging.getLogger("telemetry")
 
@@ -144,6 +143,8 @@ class TelemetryEvent:
     request_tier: str
     outcome: Literal["ok", "error"]
     token_count: int
+    # Id of the request's trace in Jaeger, or None if the request was not recorded there.
+    trace_id: Optional[str] = None
 
     def to_json_dict(self) -> dict[str, object]:
         """
@@ -165,6 +166,7 @@ class TelemetryEvent:
             "request_tier": self.request_tier,
             "outcome": self.outcome,
             "token_count": self.token_count,
+            "trace_id": self.trace_id,
         }
 
 
@@ -284,6 +286,9 @@ def observe_event(event: TelemetryEvent) -> None:
     """
     Updates Prometheus counters, histograms, and token counts from a completed request event.
 
+    If the request has a trace, its id is attached to the latency bucket as an "exemplar": one
+    real example of a request with that latency. Grafana shows it as a dot that opens the trace.
+
     Inputs:
     - event: TelemetryEvent recording request metrics.
     """
@@ -296,10 +301,11 @@ def observe_event(event: TelemetryEvent) -> None:
     ).inc()
 
     if event.ttft_ms is not None:
+        exemplar = None if event.trace_id is None else {"trace_id": event.trace_id}
         landauer_ttft_seconds.labels(
             engine=event.engine,
             request_tier=event.request_tier,
-        ).observe(event.ttft_ms / 1000.0)
+        ).observe(event.ttft_ms / 1000.0, exemplar=exemplar)
 
     if event.token_count > 0:
         landauer_stream_tokens_total.labels(
@@ -311,14 +317,16 @@ metrics_router = APIRouter(tags=["metrics"])
 
 
 @metrics_router.get("/metrics")
-def metrics_endpoint() -> Response:
+def metrics_endpoint(request: Request) -> Response:
     """
     Exposes Prometheus metrics collected in the private registry.
+
+    Exemplars only exist in the newer OpenMetrics format, not in the classic text format. The
+    Accept header decides: Prometheus asks for OpenMetrics, a browser gets the classic text.
     """
-    return Response(
-        content=generate_latest(metrics_registry),
-        media_type=CONTENT_TYPE_LATEST,
-    )
+    encode, content_type = choose_encoder(request.headers.get("accept", ""))
+    # Set as a header, because media_type would add a second "charset" to the value.
+    return Response(content=encode(metrics_registry), headers={"Content-Type": content_type})
 
 
 def inc_inflight() -> int:
@@ -390,6 +398,7 @@ def build_telemetry_event(
     tenant_id: Optional[str] = None,
     power_draw_w: Optional[float] = None,
     timestamp: Optional[datetime] = None,
+    trace_id: Optional[str] = None,
 ) -> TelemetryEvent:
     """
     Constructs a validated TelemetryEvent from request parameters and timers.
@@ -410,6 +419,7 @@ def build_telemetry_event(
     - tenant_id: Optional tenant identifier.
     - power_draw_w: Optional power draw in Watts.
     - timestamp: Optional timezone-aware UTC datetime.
+    - trace_id: Id of the request's trace, or None if it was not recorded.
 
     Returns:
     - TelemetryEvent instance with formatted metrics.
@@ -442,6 +452,7 @@ def build_telemetry_event(
         request_tier=request_tier,
         outcome=outcome,
         token_count=token_count,
+        trace_id=trace_id,
     )
 
 

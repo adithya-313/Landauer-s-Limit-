@@ -68,6 +68,7 @@ COPY gateway.py \
      telemetry.py \
      tenant_cache.py \
      tenants.py \
+     tracing.py \
      /app/
 
 COPY adapters /app/adapters

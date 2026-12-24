@@ -130,7 +130,7 @@ def test_pg_writer_ok_path() -> None:
 
         query, args = fake_pool.executed_queries[0]
         assert "INSERT INTO telemetry_events" in query
-        assert len(args) == 11
+        assert len(args) == 12
         assert args == (
             event.run_id,
             event.timestamp,
@@ -143,6 +143,7 @@ def test_pg_writer_ok_path() -> None:
             event.agent_enabled,
             event.tenant_id,
             event.power_draw_w,
+            event.trace_id,
         )
 
         await writer.close()

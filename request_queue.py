@@ -5,6 +5,7 @@ import json
 import time
 from datetime import datetime, timezone
 import dataclasses
+from typing import Any
 
 logger = logging.getLogger("RequestQueue")
 
@@ -24,6 +25,10 @@ class QueueItem:
     response_queue: asyncio.Queue = dataclasses.field(compare=False)
     max_tokens: int = dataclasses.field(compare=False, default=100)
     messages: list[dict] = dataclasses.field(compare=False, default_factory=list)
+    # The request's trace (tracing.RequestTrace) and its running "admission" stage. The worker is
+    # a different task from the one that received the request, so both travel with the item.
+    request_trace: Any = dataclasses.field(compare=False, default=None)
+    admission_span: Any = dataclasses.field(compare=False, default=None)
 
 class RequestQueue:
     """
@@ -56,7 +61,7 @@ class RequestQueue:
         except Exception as e:
             logger.error("Failed to log queue event: %s", e)
 
-    async def enqueue(self, engine: str, prompt: str, tier: str, max_tokens: int, response_queue: asyncio.Queue, messages: list[dict] = None) -> str:
+    async def enqueue(self, engine: str, prompt: str, tier: str, max_tokens: int, response_queue: asyncio.Queue, messages: list[dict] = None, request_trace: Any = None, admission_span: Any = None) -> str:
         """
         Add a request to the queue. Returns request_id.
         NOTE: request_id is strictly for log correlation, NOT for idempotency or deduplication.
@@ -78,7 +83,9 @@ class RequestQueue:
             tier=tier,
             max_tokens=max_tokens,
             response_queue=response_queue,
-            messages=messages or []
+            messages=messages or [],
+            request_trace=request_trace,
+            admission_span=admission_span,
         )
         
         await self.queue.put(item)

@@ -137,8 +137,9 @@ def test_jsonl_event_writer_appends_exact_keys(tmp_path: Path) -> None:
         "request_tier",
         "outcome",
         "token_count",
+        "trace_id",
     }
-    assert len(expected_keys) == 14
+    assert len(expected_keys) == 15
 
     log_path = tmp_path / "sub_dir" / "events.jsonl"
     writer = JsonlEventWriter(log_path)
