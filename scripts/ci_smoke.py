@@ -357,8 +357,9 @@ def check_jaeger_trace(
         print(f"FAIL: trace stages are {names}, expected {expected_stages}")
         return False
     labels = {tag["key"]: tag["value"] for tag in root["tags"]}
-    if labels.get("http.response.status_code") != expected_status:
-        print(f"FAIL: trace shows status {labels.get('http.response.status_code')}, expected {expected_status}")
+    # The gateway sends "http.response.status_code". This Jaeger API answers with the older name.
+    if labels.get("http.status_code") != expected_status:
+        print(f"FAIL: trace shows status {labels.get('http.status_code')}, expected {expected_status}")
         return False
 
     # Jaeger stores times in millionths of a second.
@@ -416,7 +417,8 @@ def check_all_traces(
 
 def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool:
     """
-    Checks that Prometheus stored the link from the latency metric to the trace.
+    Checks the way from a latency chart to its trace: Prometheus must have stored the link, and
+    Grafana must be able to open that trace in Jaeger.
 
     The question goes through Grafana's own connection, the same way its charts ask. Prometheus
     reads the gateway every 15 seconds, so this can take a moment.
@@ -433,11 +435,17 @@ def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool
             return response.status_code == 200 and trace_id in response.text
 
         found = wait_for(fetch_exemplar, seconds=60)
+        opened = client.get(
+            f"{grafana_url.rstrip('/')}/api/datasources/proxy/uid/jaeger/api/traces/{trace_id}"
+        )
 
     if not found:
         print(f"FAIL: prometheus has no exemplar for trace {trace_id}")
         return False
-    print("PASS: prometheus links the latency metric to the trace")
+    if opened.status_code != 200 or trace_id not in opened.text:
+        print(f"FAIL: grafana cannot open trace {trace_id} in jaeger (status {opened.status_code})")
+        return False
+    print("PASS: prometheus links the latency metric to the trace, and grafana can open it")
     return True
 
 
