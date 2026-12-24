@@ -171,11 +171,16 @@ async def _send_single_request(
     status_code = -1
     error_msg = None
     ttft_seconds = None
+    trace_id = None
+    cache_status = None
 
     try:
-        headers = {"X-API-Key": API_KEY}
+        # The run id ties the gateway's own telemetry and traces to this benchmark run.
+        headers = {"X-API-Key": API_KEY, "X-Run-Id": run_id}
         async with session.stream("POST", GATEWAY_URL, json=payload, headers=headers) as response:
             status_code = response.status_code
+            trace_id = response.headers.get("X-Trace-Id")
+            cache_status = response.headers.get("X-Cache")
             async for chunk in response.aiter_bytes():
                 if ttft_seconds is None and chunk:
                     ttft_seconds = round(time.monotonic() - t_start, 4)
@@ -192,6 +197,12 @@ async def _send_single_request(
     }
     if ttft_seconds is not None:
         record["client_ttft_seconds"] = ttft_seconds
+
+    # Optional fields: only present when the gateway sent them.
+    if trace_id is not None:
+        record["trace_id"] = trace_id
+    if cache_status is not None:
+        record["cache"] = cache_status
 
     if error_msg:
         record["error"] = error_msg
