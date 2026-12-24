@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import threading
@@ -105,7 +106,8 @@ class QuotaEventWriter:
             tenant_id: Tenant identifier.
             reason: Refusal classification ('quota_tokens' or 'quota_spend').
             requested_tokens: Requested total tokens (prompt + max_tokens).
-            available_tokens: Token bucket balance at the time of evaluation.
+            available_tokens: Token bucket balance at the time of evaluation. Infinity means
+                the tenant has no token bucket, and is written to the log as null.
             spent_today: Cumulative daily spend at the time of evaluation.
             spend_cap: Configured daily spend cap (or None).
             tokens_per_minute: Configured token bucket capacity (or None).
@@ -122,18 +124,24 @@ class QuotaEventWriter:
         # Increment Prometheus counter immediately
         landauer_quota_refusals_total.labels(tenant_id=tenant_id, reason=reason).inc()
 
+        # JSON has no Infinity. Python would still write the bare word, and strict readers such
+        # as jq, JavaScript and Postgres would then reject the whole line.
+        logged_available_tokens: Optional[float] = available_tokens
+        if math.isinf(available_tokens):
+            logged_available_tokens = None
+
         ts = timestamp if timestamp is not None else datetime.now(timezone.utc)
         record = {
             "timestamp": ts.isoformat(),
             "tenant_id": tenant_id,
             "reason": reason,
             "requested_tokens": requested_tokens,
-            "available_tokens": available_tokens,
+            "available_tokens": logged_available_tokens,
             "spent_today": spent_today,
             "spend_cap": spend_cap,
             "tokens_per_minute": tokens_per_minute,
         }
-        line = json.dumps(record) + "\n"
+        line = json.dumps(record, allow_nan=False) + "\n"
 
         with self._lock:
             try:

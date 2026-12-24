@@ -5,21 +5,22 @@ Generated: 2026-10-01 07:46 UTC
 
 ## Dashboard 1: Compute Engine & Quantization Matrix
 
-| Engine | Quant | Concurrency | Requests | Mean TTFT (s) | p95 TTFT (s) | Mean Latency (ms) | p95 Latency (ms) | Throughput (50-tok) | Error Rate |
-|--------|-------|-------------|----------|---------------|--------------|-------------------|------------------|------------------------|------------|
-| colab_cloud | none | 1 | 9 | 0.472 | 1.313 | 8810.9 | 17437.0 | 8.2 | 0.0% |
-| colab_cloud | none | 10 | 210 | 0.470 | 3.016 | 2940.6 | 11672.0 | 1241.8 | 0.0% |
-| custom_runtime | int4 | 1 | 20 | 0.762 | 13.703 | 3149.2 | 16578.0 | 355.1 | 0.0% |
-| custom_runtime | int4 | 10 | 127 | 3.071 | 7.140 | 5185.6 | 11015.0 | 1135.3 | 0.0% |
-| llamacpp_local | gguf_q4 | 1 | 22 | 0.998 | 0.063 | 2743.6 | 5782.0 | 386.8 | 0.0% |
-| llamacpp_local | gguf_q4 | 10 | 92 | 6.506 | 19.594 | 7314.9 | 22500.0 | 1328.9 | 0.0% |
-| llamacpp_local | gguf_q4 | 50 | 152 | 31.258 | 91.422 | 32105.2 | 93094.0 | 511.3 | 0.0% |
-| vllm_local | awq | 1 | 53 | 0.033 | 0.047 | 1223.5 | 4078.0 | 1560.2 | 0.0% |
-| vllm_local | awq | 10 | 604 | 0.041 | 0.093 | 1016.0 | 4594.0 | 1259.6 | 0.0% |
-| vllm_local | awq | 50 | 1646 | 0.205 | 0.469 | 1871.9 | 7859.0 | 370.7 | 0.0% |
+| Engine | Quant | Concurrency | Requests | Mean TTFT (s) | p95 TTFT (s) | Mean Latency (ms) | p95 Latency (ms) | Throughput (50-tok) | Cost / 1k tok (INR) | Error Rate |
+|--------|-------|-------------|----------|---------------|--------------|-------------------|------------------|------------------------|---------------------|------------|
+| colab_cloud | none | 1 | 9 | 0.472 | 1.313 | 8810.9 | 17437.0 | 8.2 | 0.002150 | 0.0% |
+| colab_cloud | none | 10 | 210 | 0.470 | 3.016 | 2940.6 | 11672.0 | 1241.8 | 0.000053 | 0.0% |
+| custom_runtime | int4 | 1 | 20 | 0.762 | 13.703 | 3149.2 | 16578.0 | 355.1 | 0.003063 | 0.0% |
+| custom_runtime | int4 | 10 | 127 | 3.071 | 7.140 | 5185.6 | 11015.0 | 1135.3 | 0.000839 | 0.0% |
+| llamacpp_local | gguf_q4 | 1 | 22 | 0.998 | 0.063 | 2743.6 | 5782.0 | 386.8 | 0.005573 | 0.0% |
+| llamacpp_local | gguf_q4 | 10 | 92 | 6.506 | 19.594 | 7314.9 | 22500.0 | 1328.9 | 0.002452 | 0.0% |
+| llamacpp_local | gguf_q4 | 50 | 152 | 31.258 | 91.422 | 32105.2 | 93094.0 | 511.3 | 0.002634 | 0.0% |
+| vllm_local | awq | 1 | 53 | 0.033 | 0.047 | 1223.5 | 4078.0 | 1560.2 | 0.003245 | 0.0% |
+| vllm_local | awq | 10 | 604 | 0.041 | 0.093 | 1016.0 | 4594.0 | 1259.6 | 0.000289 | 0.0% |
+| vllm_local | awq | 50 | 1646 | 0.205 | 0.469 | 1871.9 | 7859.0 | 370.7 | 0.000110 | 0.0% |
 
 > **Note:** ITL (inter-token latency) is not recorded in telemetry — the orchestrator only captures wall-clock TTFT (first byte) and total latency.
 > **Note:** Throughput is estimated as `max_tokens=50 / latency_seconds`. This assumes every request generated exactly 50 tokens, which may not hold for requests that hit the EOS token early or errored.
+> **Note:** Cost is GPU electricity only: the run's nvidia-smi power readings, one per second, at 7.20 INR per kWh (Kerala State Electricity Board Ltd (KSEB), LT-I Domestic, telescopic slab 151-200 units/month, energy charge only, effective 2025-04-01). It assumes 50 tokens per successful request and includes the energy used by failed requests. Requests answered by the semantic cache (hit rate in Dashboard 2A) also count as tokens but use almost no GPU energy, so generating tokens on the engine alone costs more than shown. The colab_cloud cost covers only the local laptop GPU; the remote Colab GPU was not measured, so its true cost is higher.
 > **Note:** Cache hit rate per combination is not available in telemetry records (reported separately in Dashboard 2).
 > **Note:** llamacpp_local ran with OLLAMA_NUM_PARALLEL=1 (n_slots=1, confirmed from the Ollama server.log), so at concurrency 50 requests were served one at a time and queued behind each other. This explains its 91.4 s p95 TTFT at concurrency 50. During a separate diagnostic rerun (its data is not included in this report), VRAM stayed flat at about 2.6 of 6.1 GB and GPU utilization was 85-94%, which rules out memory pressure. vLLM uses continuous batching, which is why vllm_local stayed under 0.5 s. All table values above come from the original benchmark runs; none were re-measured.
 

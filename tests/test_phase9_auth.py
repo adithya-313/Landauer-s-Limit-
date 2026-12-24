@@ -438,7 +438,10 @@ def test_load_tenants_from_pg_success() -> None:
 
         class FakeConn:
             async def fetch(self, query: str) -> list[dict[str, Any]]:
-                assert "SELECT tenant_id, tier, key_sha256 FROM tenants" in query
+                assert query == (
+                    "SELECT tenant_id, tier, key_sha256, cache_mode, tokens_per_minute, "
+                    "spend_cap_per_day FROM tenants"
+                )
                 return fake_rows
 
         from tenants import load_tenants_from_pg
@@ -451,6 +454,49 @@ def test_load_tenants_from_pg_success() -> None:
         assert tenants[1].tier == "premium"
 
     asyncio.run(_test())
+
+
+def test_load_tenants_from_pg_reads_limits_and_null_means_default() -> None:
+    """Verifies stored limits reach the Tenant, and NULL columns behave like an omitted YAML field."""
+    rows = [
+        {
+            "tenant_id": "limited",
+            "tier": "free",
+            "key_sha256": "1" * 64,
+            "cache_mode": "shared",
+            "tokens_per_minute": 600,
+            "spend_cap_per_day": 2.5,
+        },
+        {
+            "tenant_id": "not_set",
+            "tier": "premium",
+            "key_sha256": "2" * 64,
+            "cache_mode": None,
+            "tokens_per_minute": None,
+            "spend_cap_per_day": None,
+        },
+    ]
+
+    class FakeConn:
+        async def fetch(self, query: str) -> list[dict[str, Any]]:
+            return rows
+
+    from tenants import load_tenants_from_pg
+
+    limited, not_set = asyncio.run(load_tenants_from_pg(FakeConn()))
+    assert limited.cache_mode == "shared"
+    assert limited.tokens_per_minute == 600
+    assert limited.spend_cap_per_day == 2.5
+    assert not_set.cache_mode == "isolated"
+    assert not_set.tokens_per_minute is None
+    assert not_set.spend_cap_per_day is None
+
+
+@pytest.mark.parametrize("bad_cap", [0.0, -1.0, float("nan"), float("inf")])
+def test_tenant_rejects_spend_cap_that_cannot_work(bad_cap: float) -> None:
+    """Verifies a cap that is not a finite positive number is refused, since it would never trigger."""
+    with pytest.raises(ValueError, match="spend_cap_per_day"):
+        Tenant(tenant_id="t", tier="free", key_sha256="1" * 64, spend_cap_per_day=bad_cap)
 
 
 def test_load_tenants_from_pg_zero_rows_raises() -> None:

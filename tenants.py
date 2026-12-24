@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
@@ -50,9 +51,14 @@ class Tenant(BaseModel):
     @field_validator("spend_cap_per_day")
     @classmethod
     def validate_spend_cap_per_day(cls, v: Optional[float]) -> Optional[float]:
-        """Ensures spend_cap_per_day is strictly positive if provided."""
-        if v is not None and v <= 0.0:
-            raise ValueError(f"spend_cap_per_day must be > 0, got {v}")
+        """
+        Ensures spend_cap_per_day is a normal positive number if provided.
+
+        NaN and infinity are refused because "spent >= cap" is never true for them, so the
+        tenant would look capped in the configuration but could spend without limit.
+        """
+        if v is not None and (not math.isfinite(v) or v <= 0.0):
+            raise ValueError(f"spend_cap_per_day must be > 0 and finite, got {v}")
         return v
 
 
@@ -290,6 +296,11 @@ async def load_tenants_from_pg(pool_or_dsn: Any) -> list[Tenant]:
     """
     Loads and validates tenant configurations from PostgreSQL.
 
+    The optional settings (cache_mode, tokens_per_minute, spend_cap_per_day) are stored in
+    columns added by migration 0004. NULL in one of them means "not set", so the Tenant
+    model's own default applies: cache_mode "isolated" and no token or spend limit. This is
+    the same result as leaving the field out of tenants.yaml.
+
     Inputs:
     - pool_or_dsn: asyncpg Pool, Connection, or connection DSN string.
 
@@ -299,8 +310,14 @@ async def load_tenants_from_pg(pool_or_dsn: Any) -> list[Tenant]:
     Errors:
     - Raises ValueError if zero rows are returned, if duplicate tenant_id
       or key_sha256 entries exist, or if row validation fails.
+    - Raises asyncpg.UndefinedColumnError if the database has not been upgraded to
+      migration 0004. Stopping is intended: continuing without those columns would run
+      every tenant without its limits.
     """
-    query = "SELECT tenant_id, tier, key_sha256 FROM tenants"
+    query = (
+        "SELECT tenant_id, tier, key_sha256, cache_mode, tokens_per_minute, spend_cap_per_day "
+        "FROM tenants"
+    )
     if isinstance(pool_or_dsn, str):
         conn = await asyncpg.connect(pool_or_dsn)
         try:
@@ -323,24 +340,15 @@ async def load_tenants_from_pg(pool_or_dsn: Any) -> list[Tenant]:
     seen_hashes: set[str] = set()
 
     for idx, row in enumerate(rows):
-        if isinstance(row, dict):
-            row_dict = row
-        else:
-            try:
-                row_dict = dict(row)
-            except Exception:
-                row_dict = {
-                    "tenant_id": row["tenant_id"],
-                    "tier": row["tier"],
-                    "key_sha256": row["key_sha256"],
-                }
+        # Pass on only the columns that have a value. Handing cache_mode=None to Tenant would
+        # be an error, while leaving it out makes Tenant use its default.
+        tenant_fields: dict[str, Any] = {}
+        for column_name, value in dict(row).items():
+            if value is not None:
+                tenant_fields[column_name] = value
 
-        # Note: Postgres table schema is frozen and does not include cache_mode,
-        # tokens_per_minute, or spend_cap_per_day; Tenant models instantiated from
-        # database rows automatically receive the default cache_mode="isolated" and
-        # default to tokens_per_minute=None and spend_cap_per_day=None (unlimited).
         try:
-            tenant = Tenant(**row_dict)
+            tenant = Tenant(**tenant_fields)
         except ValidationError as exc:
             raise ValueError(f"Tenant database row {idx} is invalid: {exc}") from exc
 

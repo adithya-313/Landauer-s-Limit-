@@ -126,6 +126,27 @@ def test_quota_event_writer_logs_valid_jsonl_without_protective_actions() -> Non
         assert refusal_val >= 1.0
 
 
+def test_quota_event_for_tenant_without_token_limit_is_valid_json(tmp_path: Path) -> None:
+    """Verify a spend refusal without a token bucket is logged as null, not as the invalid word Infinity."""
+    events_file = tmp_path / "quota_events.jsonl"
+    QuotaEventWriter(path=events_file).record_refusal(
+        tenant_id="tenant_gamma",
+        reason="quota_spend",
+        requested_tokens=16,
+        available_tokens=float("inf"),
+        spent_today=2.0,
+        spend_cap=1.0,
+        tokens_per_minute=None,
+    )
+
+    def reject_non_json_number(text: str) -> None:
+        raise AssertionError(f"not valid JSON: {text}")
+
+    # json.loads accepts Infinity by default, so it has to be told to refuse it.
+    data = json.loads(events_file.read_text(encoding="utf-8"), parse_constant=reject_non_json_number)
+    assert data["available_tokens"] is None
+
+
 def test_pg_writer_write_usage_with_unset_dsn_does_not_raise() -> None:
     """Verify PgEventWriter.write_usage operates as a safe no-op when DSN is unset."""
     async def _test() -> None:
