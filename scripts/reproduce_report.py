@@ -71,6 +71,10 @@ def reproduce(input_dir: Path, expected_report: Path) -> int:
             str(input_dir),
             "--output-dir",
             str(out_dir),
+            # Always use the committed tariff. A LANDAUER_PRICING_PATH set in the caller's
+            # shell would otherwise change the costs and look like a broken report.
+            "--pricing",
+            "config/pricing.yaml",
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:

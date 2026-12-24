@@ -22,8 +22,11 @@ Dashboards implemented here:
   - Dashboard 4: SLA / Error Budget (premium tier only)
   - Appendix A1 + A2: KV fragmentation and batch-size time-series from docs/proof
 
-No external libraries required — stdlib only: json, os, glob, statistics,
-datetime, pathlib, html.
+Dashboard 1 also reports the electricity cost per 1,000 output tokens. The energy comes
+from the power_draw_<run_id>.log files next to the telemetry, and the price per kWh comes
+from config/pricing.yaml (change it with --pricing).
+
+Needs the repo's own pricing.py, which uses pydantic and PyYAML. Everything else is stdlib.
 """
 
 import argparse
@@ -35,6 +38,14 @@ import statistics
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from pricing import default_pricing_path, load_pricing, read_power_samples, run_energy_cost
+
+
+# orchestrator.py sends every benchmark request with max_tokens=50 and telemetry does not
+# record how many tokens came back. Throughput and cost both assume a successful request
+# produced exactly this many tokens, so they must share one number.
+BENCHMARK_TOKENS_PER_REQUEST = 50
 
 
 # Data note shown under Dashboard 1 (documentation only - no numbers computed here).
@@ -172,7 +183,55 @@ def _is_error(record):
 # STEP 2 — Dashboard 1: Compute Engine & Quantization Matrix
 # ---------------------------------------------------------------------------
 
-def compute_dashboard_1(records):
+def compute_run_costs(input_dir, pricing):
+    """
+    Works out what the electricity for each benchmark run cost.
+
+    Every power_draw_<run_id>.log in input_dir belongs to one run. Its measured watts are
+    converted to energy and multiplied by the price per kWh in pricing.
+
+    Returns a dict of run_id -> cost in pricing.currency. A run whose log says power was not
+    measured is left out, so the report shows "N/A" for it instead of a cost of zero.
+
+    Raises ValueError (from read_power_samples) if a log has an unreadable line.
+    """
+    run_costs = {}
+    for log_path in sorted(Path(input_dir).glob("power_draw_*.log")):
+        run_id = log_path.stem.removeprefix("power_draw_")
+        samples = read_power_samples(log_path)
+        if samples:
+            run_costs[run_id] = run_energy_cost(samples, pricing.electricity_rate_per_kwh)
+        else:
+            print(f"[compute_run_costs] {log_path} has no power readings.", file=sys.stderr, flush=True)
+    return run_costs
+
+
+def _cost_per_1k_tokens(group, successful_count, run_costs):
+    """
+    Returns the electricity cost of 1,000 output tokens for one Dashboard 1 row, or None.
+
+        tokens = successful requests * BENCHMARK_TOKENS_PER_REQUEST
+        cost per 1,000 tokens = total cost of the row's runs / tokens * 1000
+
+    group is every record in the row, including failed ones. Failed requests add no tokens,
+    but the GPU still used power during them, so the full energy of each run is counted.
+
+    Returns None (shown as "N/A") when the answer is unknown: no request succeeded, or at
+    least one run in the row has no measured power. Using only the measured runs would divide
+    part of the energy by all of the tokens and make the row look too cheap.
+    """
+    # Many records share one run, so collect distinct ids to count each run's energy once.
+    run_ids = {record["run_metadata"].get("run_id") for record in group}
+    every_run_was_measured = all(run_id in run_costs for run_id in run_ids)
+    if successful_count == 0 or not every_run_was_measured:
+        return None
+
+    total_cost = sum(run_costs[run_id] for run_id in sorted(run_ids))
+    total_tokens = successful_count * BENCHMARK_TOKENS_PER_REQUEST
+    return total_cost / total_tokens * 1000
+
+
+def compute_dashboard_1(records, run_costs=None):
     """
     Groups records by (engine, quantization, concurrency) and computes:
       - mean_ttft        : mean of client_ttft_seconds (200-status records only)
@@ -180,13 +239,20 @@ def compute_dashboard_1(records):
       - mean_latency_ms  : mean of latency_ms
       - p95_latency_ms   : 95th percentile of latency_ms
       - est_throughput   : mean of (50 / (latency_ms / 1000))
-                           50 = max_tokens hardcoded in orchestrator.py
+                           50 = BENCHMARK_TOKENS_PER_REQUEST
       - error_rate       : fraction of error records (see _is_error: status_code != 200
                            or a non-empty "error" field)
       - request_count    : total records in the group
+      - cost_per_1k_tokens : electricity cost of 1,000 output tokens, or None if unknown
+                           (see _cost_per_1k_tokens)
+
+    run_costs is the dict from compute_run_costs(). Without it every cost is None.
 
     Returns a list of dicts sorted by engine, quantization, concurrency.
     """
+    if run_costs is None:
+        run_costs = {}
+
     # Collect records into buckets keyed by (engine, quant, concurrency).
     buckets = {}
     for rec in records:
@@ -222,7 +288,7 @@ def compute_dashboard_1(records):
             latency_values = [r["latency_ms"] for r in ok_records]
             # Throughput estimate: max_tokens / wall-clock seconds.
             throughput_values = [
-                50 / (r["latency_ms"] / 1000)
+                BENCHMARK_TOKENS_PER_REQUEST / (r["latency_ms"] / 1000)
                 for r in ok_records
                 if r["latency_ms"] > 0
             ]
@@ -241,6 +307,7 @@ def compute_dashboard_1(records):
             "mean_latency_ms": _mean(latency_values),
             "p95_latency_ms": _p95(latency_values),
             "throughput_50tok_tps": _mean(throughput_values),
+            "cost_per_1k_tokens": _cost_per_1k_tokens(group, len(ok_records), run_costs),
             "error_rate": error_rate,
         })
 
@@ -406,6 +473,35 @@ def _fmt(value, fmt_spec=".3f", missing="N/A"):
     if value is None:
         return missing
     return format(value, fmt_spec)
+
+
+def _cost_column_title(pricing):
+    """Returns the Dashboard 1 cost heading, naming the currency when pricing is known."""
+    if pricing is None:
+        return "Cost / 1k tok"
+    return f"Cost / 1k tok ({pricing.currency})"
+
+
+def _cost_note(pricing):
+    """
+    Explains under Dashboard 1 how the cost was calculated and what it leaves out.
+
+    The rate, tariff and date are read from pricing, so the note always matches the numbers
+    in the table even after the tariff in config/pricing.yaml is updated.
+    """
+    if pricing is None:
+        return "Electricity cost is not shown because no pricing configuration was given."
+    source = pricing.rate_source
+    return (
+        f"Cost is GPU electricity only: the run's nvidia-smi power readings, one per second, "
+        f"at {pricing.electricity_rate_per_kwh:.2f} {pricing.currency} per kWh "
+        f"({source.supplier}, {source.tariff}, effective {source.effective_from}). "
+        f"It assumes {BENCHMARK_TOKENS_PER_REQUEST} tokens per successful request and includes the "
+        "energy used by failed requests. Requests answered by the semantic cache (hit rate in "
+        "Dashboard 2A) also count as tokens but use almost no GPU energy, so generating tokens "
+        "on the engine alone costs more than shown. The colab_cloud cost covers only the local laptop GPU; "
+        "the remote Colab GPU was not measured, so its true cost is higher."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -647,10 +743,13 @@ def compute_dashboard_3(results_path=DRIFT_RESULTS_PATH):
 # STEP 5 — Format Markdown
 # ---------------------------------------------------------------------------
 
-def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3=None, generated_at=None):
+def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3=None, generated_at=None, pricing=None):
     """
     Assembles the full Markdown report string from the computed data structures.
     Returns the string (does not print it).
+
+    pricing is the PricingConfig behind the Dashboard 1 costs. It supplies the currency and
+    the tariff note; without it the cost column has no currency.
     """
     now = generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = []
@@ -669,9 +768,10 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
         "## Dashboard 1: Compute Engine & Quantization Matrix",
         "",
         "| Engine | Quant | Concurrency | Requests | Mean TTFT (s) | p95 TTFT (s) |"
-        " Mean Latency (ms) | p95 Latency (ms) | Throughput (50-tok) | Error Rate |",
+        " Mean Latency (ms) | p95 Latency (ms) | Throughput (50-tok) |"
+        f" {_cost_column_title(pricing)} | Error Rate |",
         "|--------|-------|-------------|----------|---------------|--------------|"
-        "-------------------|------------------|------------------------|------------|",
+        "-------------------|------------------|------------------------|---------------------|------------|",
     ]
     for row in dashboard_1:
         lines.append(
@@ -684,6 +784,7 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
             f"| {_fmt(row['mean_latency_ms'], '.1f')} "
             f"| {_fmt(row['p95_latency_ms'], '.1f')} "
             f"| {_fmt(row['throughput_50tok_tps'], '.1f')} "
+            f"| {_fmt(row['cost_per_1k_tokens'], '.6f')} "
             f"| {_fmt(row['error_rate'], '.1%')} |"
         )
 
@@ -694,6 +795,7 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
         "> **Note:** Throughput is estimated as `max_tokens=50 / latency_seconds`."
         " This assumes every request generated exactly 50 tokens, which may not hold for"
         " requests that hit the EOS token early or errored.",
+        f"> **Note:** {_cost_note(pricing)}",
         "> **Note:** Cache hit rate per combination is not available in telemetry records"
         " (reported separately in Dashboard 2).",
         f"> **Note:** {LLAMACPP_NOTE}",
@@ -900,12 +1002,14 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
 # STEP 6 — Render HTML
 # ---------------------------------------------------------------------------
 
-def render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3=None, generated_at=None):
+def render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3=None, generated_at=None, pricing=None):
     """
     Returns a fully redesigned self-contained HTML dashboard.
     iOS SF Pro font stack, dark theme, sidebar nav, animated KPIs,
     grouped bar charts, circular SLO gauge, IntersectionObserver active nav.
     No external dependencies.
+
+    pricing is the PricingConfig behind the Dashboard 1 costs (currency and tariff note).
     """
     now = generated_at or datetime.now().isoformat(timespec="seconds")
     overall = dashboard_4["overall"]
@@ -986,6 +1090,7 @@ def render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard
             f'<td class="num">{_fmt(row["mean_latency_ms"], ".1f")}</td>'
             f'<td class="num">{_fmt(row["p95_latency_ms"], ".1f")}</td>'
             f'<td class="num">{_fmt(row["throughput_50tok_tps"], ".1f")}</td>'
+            f'<td class="num">{_fmt(row["cost_per_1k_tokens"], ".6f")}</td>'
             f'<td class="num" style="color:{ec};font-weight:bold">{_fmt(row["error_rate"], ".1%")}</td>'
             "</tr>\n"
         )
@@ -1296,13 +1401,15 @@ def render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard
         "        <tr><th>Engine</th><th>Quant</th><th>Concurrency</th><th>Requests</th>"
         "<th>Mean TTFT (s)</th><th>p95 TTFT (s)</th>"
         "<th>Mean Lat (ms)</th><th>p95 Lat (ms)</th>"
-        '<th title="throughput_50tok_tps">Throughput (50-tok)</th><th>Error Rate</th></tr>\n'
+        '<th title="throughput_50tok_tps">Throughput (50-tok)</th>'
+        f'<th>{html.escape(_cost_column_title(pricing))}</th><th>Error Rate</th></tr>\n'
         f"        {d1_rows}"
         "      </table></div>\n"
         f"      {d1_chart}\n"
         "      <h3>Throughput Comparison</h3>\n"
         f"      {spark_html}\n"
         '      <p class="note">Throughput estimated as max_tokens=50 / latency_s. ITL not recorded in telemetry.</p>\n'
+        f'      <p class="note">{html.escape(_cost_note(pricing))}</p>\n'
         f'      <p class="note">{html.escape(LLAMACPP_NOTE)}</p>\n'
         "    </div>\n"
         "  </section>\n"
@@ -1384,6 +1491,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", default=None, help="Directory containing archived inputs (reproduction mode)")
     parser.add_argument("--output-dir", default=None, help="Directory to write report.md and report.html into")
+    parser.add_argument("--pricing", default=None, help="Pricing YAML file (default: config/pricing.yaml)")
     args = parser.parse_args()
 
     # Force stdout to UTF-8 so redirection on Windows doesn't use cp1252.
@@ -1393,6 +1501,9 @@ def main():
     input_dir = Path(args.input_dir) if args.input_dir else Path(".")
     output_dir = Path(args.output_dir) if args.output_dir else Path(".")
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # A missing or invalid pricing file stops the report here instead of printing wrong costs.
+    pricing = load_pricing(args.pricing if args.pricing else default_pricing_path())
 
     # Load all agent_enabled=False telemetry records from the input directory.
     records = load_telemetry(str(input_dir))
@@ -1410,7 +1521,8 @@ def main():
         generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     # Compute each section.
-    dashboard_1 = compute_dashboard_1(records)
+    run_costs = compute_run_costs(input_dir, pricing)
+    dashboard_1 = compute_dashboard_1(records, run_costs)
     # Dashboard 2: two separate caching systems — do NOT conflate.
     dashboard_2_semantic = compute_dashboard_2_semantic(str(input_dir / "semantic_cache_events.jsonl"))
     dashboard_2_prefix = compute_dashboard_2_prefix(str(input_dir / "batch_events.jsonl"))
@@ -1424,13 +1536,13 @@ def main():
     appendix = compute_appendix(str(proof_dir))
 
     # Format and print Markdown (unchanged behaviour).
-    report = format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3, generated_at=generated_at)
+    report = format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3, generated_at=generated_at, pricing=pricing)
     with open(output_dir / "report.md", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(report)
     print(report)
 
     # Also write a self-contained HTML dashboard.
-    html_content = render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3, generated_at=generated_at)
+    html_content = render_html(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashboard_4, appendix, dashboard_3, generated_at=generated_at, pricing=pricing)
     with open(output_dir / "report.html", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(html_content)
     print("report.html written", file=sys.stderr)

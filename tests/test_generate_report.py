@@ -1,4 +1,4 @@
-"""Tests for generate_report.py error counting and Dashboard 3 loading."""
+"""Tests for generate_report.py error counting, Dashboard 1 cost, and Dashboard 3 loading."""
 
 import json
 import sys
@@ -6,7 +6,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import pytest
+
 import generate_report as gr
+from pricing import default_pricing_path, load_pricing
 
 
 def _rec(status=200, ttft=0.1, error=None, latency=1000.0):
@@ -119,3 +122,74 @@ def test_reproduction_deterministic_timestamp():
     md = gr.format_markdown(d1, None, None, d4, app, None, generated_at=fixed_ts)
     assert f"Generated: {fixed_ts}" in md
 
+
+def _run_rec(run_id, **kwargs):
+    """Builds a telemetry record that belongs to the given benchmark run."""
+    rec = _rec(**kwargs)
+    rec["run_metadata"]["run_id"] = run_id
+    return rec
+
+
+def test_dashboard_1_cost_adds_runs_once_and_ignores_failed_tokens():
+    # Two runs in one row, five records, one failed: 4 successful * 50 = 200 tokens.
+    # The runs cost 0.03 + 0.01 = 0.04, so 1,000 tokens cost 0.04 / 200 * 1000 = 0.2.
+    records = [
+        _run_rec("run_a"),
+        _run_rec("run_a"),
+        _run_rec("run_a", error="ReadTimeout"),
+        _run_rec("run_b"),
+        _run_rec("run_b"),
+    ]
+    row = gr.compute_dashboard_1(records, {"run_a": 0.03, "run_b": 0.01})[0]
+    assert row["cost_per_1k_tokens"] == pytest.approx(0.2)
+
+
+def test_dashboard_1_cost_unknown_cases_are_none():
+    records = [_run_rec("run_a"), _run_rec("run_b")]
+    # run_b was not measured, so a total for the row would be too low.
+    assert gr.compute_dashboard_1(records, {"run_a": 0.03})[0]["cost_per_1k_tokens"] is None
+    assert gr.compute_dashboard_1(records)[0]["cost_per_1k_tokens"] is None
+    # Energy was used but no tokens came back, so there is nothing to divide by.
+    failed = [_run_rec("run_a", status=500)]
+    assert gr.compute_dashboard_1(failed, {"run_a": 0.03})[0]["cost_per_1k_tokens"] is None
+
+
+def test_compute_run_costs_reads_logs_and_leaves_out_unmeasured_runs(tmp_path):
+    pricing = load_pricing(default_pricing_path())
+    # 3,600,000 W for one second is exactly 1 kWh, so the cost equals the rate.
+    (tmp_path / "power_draw_run_a.log").write_text("power.draw [W]\n3600000 W\n", encoding="utf-8")
+    (tmp_path / "power_draw_run_b.log").write_text(
+        "power.draw [W]\nN/A (nvidia-smi not found)\n", encoding="utf-8"
+    )
+    assert gr.compute_run_costs(tmp_path, pricing) == {
+        "run_a": pytest.approx(pricing.electricity_rate_per_kwh)
+    }
+
+
+def test_reports_show_cost_column_currency_and_tariff():
+    pricing = load_pricing(default_pricing_path())
+    records = [_run_rec("run_a")]
+    d4 = gr.compute_dashboard_4(records)
+    app = {"a1": [], "a2": []}
+    for run_costs, expected in [({"run_a": 0.0001}, "0.002000"), ({}, "N/A")]:
+        d1 = gr.compute_dashboard_1(records, run_costs)
+        md = gr.format_markdown(d1, None, None, d4, app, pricing=pricing)
+        page = gr.render_html(d1, None, None, d4, app, pricing=pricing)
+
+        # Look the value up by its heading, so a value in the wrong column fails the test.
+        table = [line.split(" | ") for line in md.splitlines() if line.startswith("| ")]
+        cost_column = table[0].index("Cost / 1k tok (INR)")
+        assert table[1][cost_column] == expected
+        assert "7.20 INR per kWh" in md
+        assert "<th>Cost / 1k tok (INR)</th><th>Error Rate</th>" in page
+        assert f'<td class="num">{expected}</td>' in page
+
+
+def test_main_stops_when_pricing_file_is_missing(tmp_path, monkeypatch):
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(
+        sys, "argv", ["generate_report.py", "--output-dir", str(out_dir), "--pricing", str(tmp_path / "no.yaml")]
+    )
+    with pytest.raises(ValueError, match="does not exist"):
+        gr.main()
+    assert not (out_dir / "report.md").exists()

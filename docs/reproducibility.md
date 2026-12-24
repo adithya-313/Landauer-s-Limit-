@@ -96,6 +96,9 @@ The Stage 8 research findings and report are reproduced byte-for-byte from raw t
 make reproduce-report
 ```
 
+The Dashboard 1 cost column also depends on the committed `config/pricing.yaml`. After changing
+the tariff there, regenerate `report.md` in the same commit, otherwise this check fails.
+
 This target runs `scripts/reproduce_report.py`, which:
 1. Validates cryptographic hashes of all 24 raw telemetry files in `archive/phase8/SHA256SUMS`.
 2. Generates `report.md` from the archived artifacts.
