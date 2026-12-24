@@ -10,6 +10,7 @@ import tempfile
 import pytest
 
 from metering import (
+    prepare_tenant_metrics,
     QuotaEventWriter,
     UsageEvent,
     UsageMeter,
@@ -18,6 +19,7 @@ from metering import (
     landauer_tenant_tokens_total,
 )
 from pg_writer import PgEventWriter
+from telemetry import metrics_registry
 
 
 def test_usage_meter_in_memory_totals_and_prometheus_metrics() -> None:
@@ -169,3 +171,26 @@ def test_pg_writer_write_usage_with_unset_dsn_does_not_raise() -> None:
         await writer.close()
 
     asyncio.run(_test())
+
+
+def test_prepare_tenant_metrics_starts_at_zero_and_keeps_existing_values(tmp_path: Path) -> None:
+    """Verify all five counters exist at 0 before any request, and a second call resets nothing."""
+    def read(name: str, **labels: str) -> float | None:
+        return metrics_registry.get_sample_value(name, {"tenant_id": "tenant_new", **labels})
+
+    refusals = "landauer_quota_refusals_total"
+    assert read(refusals, reason="quota_tokens") is None
+
+    prepare_tenant_metrics(["tenant_new"], "INR")
+    assert read(refusals, reason="quota_tokens") == 0
+    assert read(refusals, reason="quota_spend") == 0
+    assert read("landauer_tenant_tokens_total", kind="prompt") == 0
+    assert read("landauer_tenant_tokens_total", kind="output") == 0
+    assert read("landauer_tenant_energy_cost_total", currency="INR") == 0
+
+    QuotaEventWriter(path=tmp_path / "q.jsonl").record_refusal(
+        tenant_id="tenant_new", reason="quota_tokens", requested_tokens=9, available_tokens=1.0,
+        spent_today=0.0, spend_cap=None, tokens_per_minute=5,
+    )
+    prepare_tenant_metrics(["tenant_new"], "INR")
+    assert read(refusals, reason="quota_tokens") == 1

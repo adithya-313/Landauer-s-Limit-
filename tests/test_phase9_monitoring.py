@@ -16,6 +16,7 @@ def test_grafana_dashboards_parse_and_validate_structure() -> None:
     dashboard_files = {
         "landauer-perf": dashboards_dir / "dashboard_a_performance.json",
         "landauer-sla": dashboards_dir / "dashboard_b_sla.json",
+        "landauer-tenants": dashboards_dir / "dashboard_c_tenants.json",
     }
 
     for expected_uid, path in dashboard_files.items():

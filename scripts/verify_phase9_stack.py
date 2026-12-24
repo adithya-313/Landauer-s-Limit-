@@ -141,7 +141,7 @@ def main() -> None:
     print(f"3 grafana_prometheus_proxy_query {waited_s}s_val_{int(prom_val)} {'PASS' if step3_ok else 'FAIL'}")
 
     # -------------------------------------------------------------------------
-    # STEP 4: Grafana /api/search finds both dashboard UIDs
+    # STEP 4: Grafana /api/search finds all three dashboard UIDs
     # -------------------------------------------------------------------------
     found_uids = 0
     with httpx.Client(timeout=5.0) as client:
@@ -154,10 +154,12 @@ def main() -> None:
                     found_uids += 1
                 if "landauer-sla" in uids:
                     found_uids += 1
+                if "landauer-tenants" in uids:
+                    found_uids += 1
         except Exception as exc:
             print(f"[debug step 4 error]: {exc}", file=sys.stderr)
 
-    step4_ok = (found_uids == 2)
+    step4_ok = (found_uids == 3)
     if not step4_ok:
         all_pass = False
     print(f"4 grafana_dashboards_found {found_uids} {'PASS' if step4_ok else 'FAIL'}")

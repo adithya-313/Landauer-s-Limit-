@@ -7,6 +7,9 @@ Validates end-to-end functionality of the running stack:
 1. POST a chat completion to the gateway with API key, stream SSE tokens, and
    verify non-empty, error-free output.
 2. GET Grafana /api/health and verify the database status is "ok".
+3. Ask Grafana which dashboards it loaded, and run every chart's query through it.
+   Grafana skips a broken dashboard file without failing, so only this shows that all of
+   them really work.
 
 Inputs:
 - Gateway and Grafana URLs via CLI flags (--gateway-url, --grafana-url)
@@ -22,6 +25,7 @@ Outputs:
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
 from typing import List
 
@@ -174,6 +178,60 @@ def check_grafana_health(grafana_url: str) -> bool:
         return False
 
 
+def check_grafana_dashboards(grafana_url: str, admin_password: str) -> bool:
+    """
+    Checks that Grafana loaded every dashboard file and that Prometheus accepts every query.
+
+    The queries are read back from Grafana, not from the files, so this tests what Grafana
+    really uses. Each one is sent through Grafana's own connection to Prometheus. An empty
+    answer is fine, because a fresh stack has little data. A query with a mistake returns an
+    error status.
+
+    Inputs:
+    - grafana_url: Base URL of the Grafana service.
+    - admin_password: Password of the Grafana "admin" user. It is never printed.
+
+    Returns:
+    - True if every dashboard is loaded and every query is accepted, False otherwise.
+    """
+    dashboard_dir = Path(__file__).resolve().parent.parent / "monitoring" / "grafana" / "dashboards"
+    expected_uids = []
+    for path in sorted(dashboard_dir.glob("*.json")):
+        expected_uids.append(json.loads(path.read_text(encoding="utf-8"))["uid"])
+    if not expected_uids:
+        print(f"FAIL: no dashboard files found in {dashboard_dir}")
+        return False
+
+    base_url = grafana_url.rstrip("/")
+    query_count = 0
+    try:
+        with httpx.Client(timeout=15.0, auth=("admin", admin_password)) as client:
+            for uid in expected_uids:
+                response = client.get(f"{base_url}/api/dashboards/uid/{uid}")
+                if response.status_code != 200:
+                    print(f"FAIL: grafana dashboard '{uid}' status {response.status_code} != 200")
+                    return False
+
+                for panel in response.json()["dashboard"]["panels"]:
+                    for target in panel["targets"]:
+                        # Grafana fills in these two variables itself when it shows a chart.
+                        query = target["expr"].replace("$__range", "1h").replace("$tenant", ".*")
+                        result = client.get(
+                            f"{base_url}/api/datasources/proxy/uid/prometheus/api/v1/query",
+                            params={"query": query},
+                        )
+                        if result.status_code != 200 or result.json().get("status") != "success":
+                            print(f"FAIL: query of '{panel['title']}' in '{uid}': {result.text[:200]}")
+                            return False
+                        query_count += 1
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        print(f"FAIL: grafana dashboard check failed: {type(exc).__name__}: {exc}")
+        return False
+
+    print(f"PASS: grafana loaded {', '.join(expected_uids)} and accepted {query_count} queries")
+    return True
+
+
 def load_env_file() -> None:
     """
     Load environment variables from a local .env file if present.
@@ -206,10 +264,17 @@ def main() -> None:
         print("FAIL: LANDAUER_API_KEY environment variable is not set")
         sys.exit(1)
 
+    grafana_password = os.environ.get("GF_SECURITY_ADMIN_PASSWORD")
+    if not grafana_password:
+        print("FAIL: GF_SECURITY_ADMIN_PASSWORD environment variable is not set")
+        sys.exit(1)
+
     gateway_ok = check_gateway_chat_completion(args.gateway_url, api_key)
     grafana_ok = check_grafana_health(args.grafana_url)
 
-    if gateway_ok and grafana_ok:
+    dashboards_ok = check_grafana_dashboards(args.grafana_url, grafana_password)
+
+    if gateway_ok and grafana_ok and dashboards_ok:
         sys.exit(0)
     else:
         sys.exit(1)
