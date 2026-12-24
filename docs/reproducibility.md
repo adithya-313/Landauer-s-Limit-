@@ -82,6 +82,10 @@ Database schema versioning is managed via Alembic under `migrations/`.
 
 - **Migration baseline**: `0001_baseline_phase_9_schema.py` initializes the Phase 9 tables (`telemetry_events`, `tenants`).
 - **Run manifests table**: `0002_add_run_manifests_table.py` creates `run_manifests`.
+- **Usage events table**: `0003_add_usage_events_table.py` creates `usage_events` (tokens and energy cost per request).
+- **Tenant limits**: `0004_add_tenant_limit_columns.py` adds the optional columns `tokens_per_minute`,
+  `spend_cap_per_day`, and `cache_mode` to `tenants`. `NULL` means no limit, or `isolated` for `cache_mode`.
+  The gateway reads them at startup when `LANDAUER_TENANT_SOURCE=postgres`.
 - **Parity verification**: `scripts/check_schema_parity.py` ensures that a fresh database initialized
   from `db/init/001_schema.sql` matches the schema produced by running `alembic upgrade head`
   from scratch. CI runs this check on every pull request.
