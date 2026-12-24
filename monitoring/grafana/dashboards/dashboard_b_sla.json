@@ -23,6 +23,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
+          "exemplar": true,
           "expr": "histogram_quantile(0.95, sum by (le, request_tier)(rate(landauer_ttft_seconds_bucket[5m])))",
           "legendFormat": "{{request_tier}}",
           "refId": "A"

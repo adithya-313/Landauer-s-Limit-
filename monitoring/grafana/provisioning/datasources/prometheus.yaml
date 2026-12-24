@@ -8,3 +8,15 @@ datasources:
     uid: prometheus
     isDefault: true
     editable: false
+    jsonData:
+      # Makes the exemplar dots in the latency charts open their trace in Jaeger.
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: jaeger
+
+  - name: Jaeger
+    type: jaeger
+    access: proxy
+    url: http://jaeger:16686
+    uid: jaeger
+    editable: false

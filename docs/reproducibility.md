@@ -35,9 +35,10 @@ All base images in `docker-compose.yml`, `docker-compose.ci.yml`, and `Dockerfil
 immutable SHA-256 digest:
 
 - **PostgreSQL 15**: `postgres:15@sha256:5a407822929c3789ff5154d3d35bd7e2090318149344c8a3d4ca942b035822ed`
-- **Prometheus**: `prom/prometheus:v2.54.1@sha256:6eec08bf09a8039e1e9ab8da82db2734e9cf74c052820658fe96ee243bc5d96a`
-- **Grafana**: `grafana/grafana:11.1.0@sha256:4fb0be712be1d3b0c51cb9c3be79f15dbb9cfb34a6efbc52bc5a6fef95bdf561`
-- **Python 3.12 Slim**: `python:3.12-slim@sha256:5424ecf2a58d6ebef427da97ce1d114f6b15822830fccbfdffdd29ff8e6371cb`
+- **Prometheus**: `prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94`
+- **Jaeger**: `jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17`
+- **Grafana**: `grafana/grafana:11.5.2@sha256:8b37a2f028f164ce7b9889e1765b9d6ee23fec80f871d156fbf436d6198d32b7`
+- **Python 3.12 Slim**: `python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b`
 
 ---
 
@@ -86,6 +87,8 @@ Database schema versioning is managed via Alembic under `migrations/`.
 - **Tenant limits**: `0004_add_tenant_limit_columns.py` adds the optional columns `tokens_per_minute`,
   `spend_cap_per_day`, and `cache_mode` to `tenants`. `NULL` means no limit, or `isolated` for `cache_mode`.
   The gateway reads them at startup when `LANDAUER_TENANT_SOURCE=postgres`.
+- **Trace link**: `0005_add_trace_id_to_telemetry_events.py` adds the optional column `trace_id` to
+  `telemetry_events`. `NULL` means the request has no trace in Jaeger.
 - **Parity verification**: `scripts/check_schema_parity.py` ensures that a fresh database initialized
   from `db/init/001_schema.sql` matches the schema produced by running `alembic upgrade head`
   from scratch. CI runs this check on every pull request.

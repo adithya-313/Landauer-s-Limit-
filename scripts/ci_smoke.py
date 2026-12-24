@@ -10,6 +10,9 @@ Validates end-to-end functionality of the running stack:
 3. Ask Grafana which dashboards it loaded, and run every chart's query through it.
    Grafana skips a broken dashboard file without failing, so only this shows that all of
    them really work.
+4. Find the chat completion's trace in Jaeger and check that every stage is there and that
+   the stage times add up to the total.
+5. Ask Prometheus for the link (exemplar) from the latency metric to that same trace.
 
 Inputs:
 - Gateway and Grafana URLs via CLI flags (--gateway-url, --grafana-url)
@@ -27,7 +30,8 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import List
+import time
+from typing import Any, Callable, List, Optional
 
 import httpx
 
@@ -59,10 +63,18 @@ def parse_arguments() -> argparse.Namespace:
         default=default_grafana_url,
         help="Base URL for Grafana (e.g. http://127.0.0.1:3000)",
     )
+    default_jaeger_port = os.environ.get("JAEGER_HOST_PORT", "16686")
+    parser.add_argument(
+        "--jaeger-url",
+        default=f"http://127.0.0.1:{default_jaeger_port}",
+        help="Base URL for Jaeger (e.g. http://127.0.0.1:16686)",
+    )
     return parser.parse_args()
 
 
-def check_gateway_chat_completion(gateway_url: str, api_key: str) -> bool:
+def check_gateway_chat_completion(
+    gateway_url: str, api_key: str, trace_ids: Optional[List[str]] = None
+) -> bool:
     """
     Sends a chat completion request to the gateway and validates the SSE stream.
 
@@ -73,6 +85,7 @@ def check_gateway_chat_completion(gateway_url: str, api_key: str) -> bool:
     Inputs:
     - gateway_url: Base URL of the gateway service.
     - api_key: Plaintext API key for tenant authentication.
+    - trace_ids: If given, the id of the request's trace is added to this list.
 
     Returns:
     - True if the completion stream is HTTP 200, non-empty, and free of engine errors.
@@ -105,6 +118,10 @@ def check_gateway_chat_completion(gateway_url: str, api_key: str) -> bool:
                         f"FAIL: gateway status {response.status_code} != 200 (response: {error_body})"
                     )
                     return False
+
+                trace_id = response.headers.get("X-Trace-Id")
+                if trace_ids is not None and trace_id is not None:
+                    trace_ids.append(trace_id)
 
                 for line in response.iter_lines():
                     trimmed = line.strip()
@@ -232,6 +249,105 @@ def check_grafana_dashboards(grafana_url: str, admin_password: str) -> bool:
     return True
 
 
+# The stages every fully answered request goes through, in order. Kept in step with STAGES in
+# tracing.py, which cannot be imported here: this script runs without the gateway's packages.
+TRACE_STAGES = ["auth", "guardrail", "cache", "quota", "admission", "routing", "engine"]
+
+# Largest time that may lie between the stages. Measured on 400 requests: 95% below 8.1 ms. The
+# limit leaves room for a busy CI machine and is still tiny next to seconds of engine time.
+MAX_UNEXPLAINED_MS = 100.0
+
+
+def wait_for(fetch: Callable[[], Any], seconds: float) -> Any:
+    """
+    Calls fetch() once a second until it returns something, and returns that.
+
+    Traces and metrics arrive a few seconds after the request, because both are sent in batches.
+    Returns None if nothing came within the given time.
+    """
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = fetch()
+        if result:
+            return result
+        time.sleep(1.0)
+    return None
+
+
+def check_jaeger_trace(jaeger_url: str, trace_id: str) -> bool:
+    """
+    Checks the trace of the chat completion in the real Jaeger.
+
+    Every stage must be there in the right order, and the stage times must add up to the time of
+    the whole request, except for the small amount of work between the stages.
+
+    Inputs:
+    - jaeger_url: Base URL of Jaeger.
+    - trace_id: Id from the X-Trace-Id header of the response.
+    """
+    with httpx.Client(timeout=15.0) as client:
+        def fetch_spans() -> Any:
+            try:
+                response = client.get(f"{jaeger_url.rstrip('/')}/api/traces/{trace_id}")
+                spans = response.json()["data"][0]["spans"] if response.status_code == 200 else []
+            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+                return None
+            # The last batch may still be on its way, so wait until the root span is there.
+            return spans if any(s["operationName"] == "chat_completion" for s in spans) else None
+
+        spans = wait_for(fetch_spans, seconds=30)
+
+    if spans is None:
+        print(f"FAIL: trace {trace_id} did not arrive in Jaeger")
+        return False
+
+    root = next(span for span in spans if span["operationName"] == "chat_completion")
+    stages = [span for span in spans if span["operationName"] in TRACE_STAGES]
+    stages.sort(key=lambda span: span["startTime"])
+    names = [span["operationName"] for span in stages]
+    if names != TRACE_STAGES:
+        print(f"FAIL: trace stages are {names}, expected {TRACE_STAGES}")
+        return False
+
+    # Jaeger stores times in millionths of a second.
+    total_ms = root["duration"] / 1000
+    unexplained_ms = total_ms - sum(span["duration"] for span in stages) / 1000
+    if not -1.0 <= unexplained_ms < MAX_UNEXPLAINED_MS:
+        print(f"FAIL: stages leave {unexplained_ms:.1f} ms of {total_ms:.1f} ms unexplained")
+        return False
+
+    print(f"PASS: jaeger trace has all {len(names)} stages, "
+          f"{unexplained_ms:.1f} ms of {total_ms:.1f} ms between them")
+    return True
+
+
+def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool:
+    """
+    Checks that Prometheus stored the link from the latency metric to the trace.
+
+    The question goes through Grafana's own connection, the same way its charts ask. Prometheus
+    reads the gateway every 15 seconds, so this can take a moment.
+    """
+    url = f"{grafana_url.rstrip('/')}/api/datasources/proxy/uid/prometheus/api/v1/query_exemplars"
+    with httpx.Client(timeout=15.0, auth=("admin", admin_password)) as client:
+        def fetch_exemplar() -> bool:
+            now = time.time()
+            params = {"query": "landauer_ttft_seconds_bucket", "start": str(now - 600), "end": str(now)}
+            try:
+                response = client.get(url, params=params)
+            except httpx.HTTPError:
+                return False
+            return response.status_code == 200 and trace_id in response.text
+
+        found = wait_for(fetch_exemplar, seconds=60)
+
+    if not found:
+        print(f"FAIL: prometheus has no exemplar for trace {trace_id}")
+        return False
+    print("PASS: prometheus links the latency metric to the trace")
+    return True
+
+
 def load_env_file() -> None:
     """
     Load environment variables from a local .env file if present.
@@ -269,12 +385,20 @@ def main() -> None:
         print("FAIL: GF_SECURITY_ADMIN_PASSWORD environment variable is not set")
         sys.exit(1)
 
-    gateway_ok = check_gateway_chat_completion(args.gateway_url, api_key)
+    trace_ids: List[str] = []
+    gateway_ok = check_gateway_chat_completion(args.gateway_url, api_key, trace_ids)
     grafana_ok = check_grafana_health(args.grafana_url)
 
     dashboards_ok = check_grafana_dashboards(args.grafana_url, grafana_password)
 
-    if gateway_ok and grafana_ok and dashboards_ok:
+    if trace_ids:
+        trace_ok = check_jaeger_trace(args.jaeger_url, trace_ids[0])
+        exemplar_ok = check_exemplar(args.grafana_url, grafana_password, trace_ids[0])
+    else:
+        print("FAIL: the gateway sent no X-Trace-Id (tracing off, or the request was not recorded)")
+        trace_ok = exemplar_ok = False
+
+    if gateway_ok and grafana_ok and dashboards_ok and trace_ok and exemplar_ok:
         sys.exit(0)
     else:
         sys.exit(1)
