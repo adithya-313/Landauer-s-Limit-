@@ -58,7 +58,7 @@ class Tenant(BaseModel):
         tenant would look capped in the configuration but could spend without limit.
         """
         if v is not None and (not math.isfinite(v) or v <= 0.0):
-            raise ValueError(f"spend_cap_per_day must be a finite number > 0, got {v}")
+            raise ValueError(f"spend_cap_per_day must be > 0 and finite, got {v}")
         return v
 
 
