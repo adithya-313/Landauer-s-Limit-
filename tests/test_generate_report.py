@@ -166,7 +166,7 @@ def test_compute_run_costs_reads_logs_and_leaves_out_unmeasured_runs(tmp_path):
     }
 
 
-def test_reports_show_cost_column_currency_and_tariff():
+def test_markdown_and_sheet_table_show_cost_currency_and_tariff():
     pricing = load_pricing(default_pricing_path())
     records = [_run_rec("run_a")]
     d4 = gr.compute_dashboard_4(records)
@@ -174,15 +174,16 @@ def test_reports_show_cost_column_currency_and_tariff():
     for run_costs, expected in [({"run_a": 0.0001}, "0.002000"), ({}, "N/A")]:
         d1 = gr.compute_dashboard_1(records, run_costs)
         md = gr.format_markdown(d1, None, None, d4, app, pricing=pricing)
-        page = gr.render_html(d1, None, None, d4, app, pricing=pricing)
+        sheet_table = gr.build_tables(d1, None, None, None, d4, pricing)[0]
 
         # Look the value up by its heading, so a value in the wrong column fails the test.
         table = [line.split(" | ") for line in md.splitlines() if line.startswith("| ")]
         cost_column = table[0].index("Cost / 1k tok (INR)")
         assert table[1][cost_column] == expected
         assert "7.20 INR per kWh" in md
-        assert "<th>Cost / 1k tok (INR)</th><th>Error Rate</th>" in page
-        assert f'<td class="num">{expected}</td>' in page
+        sheet_column = sheet_table["columns"].index("Cost / 1k tok (INR)")
+        assert sheet_table["rows"][0][sheet_column] == expected
+        assert "7.20 INR per kWh" in sheet_table["notes"][0]
 
 
 def test_main_stops_when_pricing_file_is_missing(tmp_path, monkeypatch):

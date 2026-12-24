@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#E8EEF1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#082129" media="(prefers-color-scheme: dark)">
+<title>Landauer's Limit: benchmark replay</title>
+<style>
+@font-face {
+  font-family: "Instrument Sans";
+  src: url(data:font/woff2;base64,FONT_BASE64) format("woff2");
+  font-weight: 400 700;
+  font-display: block;
+}
+/*STYLES*/
+</style>
+</head>
+<body>
+<main id="page">
+  <header class="masthead">
+    <p class="wordmark">Landauer’s Limit</p>
+    <p class="generated" id="generated"></p>
+  </header>
+
+  <section id="race" class="section race" aria-labelledby="race-title" hidden>
+    <h1 id="race-title"></h1>
+    <p class="lead" id="race-lead"></p>
+    <div id="lanes" class="lanes"></div>
+    <div class="transport">
+      <button id="play" class="play" type="button" aria-label="Play">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="icon-play" d="M8 5.2v13.6a.9.9 0 0 0 1.4.75l10-6.8a.9.9 0 0 0 0-1.5l-10-6.8A.9.9 0 0 0 8 5.2z"/>
+          <path class="icon-pause" d="M7.5 5h2.6a.9.9 0 0 1 .9.9v12.2a.9.9 0 0 1-.9.9H7.5a.9.9 0 0 1-.9-.9V5.9a.9.9 0 0 1 .9-.9zm6.4 0h2.6a.9.9 0 0 1 .9.9v12.2a.9.9 0 0 1-.9.9h-2.6a.9.9 0 0 1-.9-.9V5.9a.9.9 0 0 1 .9-.9z"/>
+        </svg>
+      </button>
+      <div id="timeline" class="timeline" role="slider" tabindex="0" aria-label="Replay time">
+        <div class="track"><div class="fill"></div></div>
+        <div class="marks" id="marks"></div>
+        <div class="thumb"></div>
+      </div>
+      <output id="clock" class="clock"></output>
+    </div>
+    <p class="hint">Drag the timeline, or drag across the dots, to move through time.</p>
+  </section>
+
+  <section id="energy" class="section energy" aria-labelledby="energy-title" hidden>
+    <div class="energy-control">
+      <h2 id="energy-title">Busy GPUs waste less</h2>
+      <p class="lead" id="energy-lead"></p>
+      <div class="dial-area">
+        <div id="dial" class="dial" role="slider" tabindex="0" aria-label="Users asking at once">
+          <svg id="dial-ticks" class="dial-ticks" viewBox="-160 -160 320 320" aria-hidden="true"></svg>
+          <div class="dial-face"></div>
+          <div class="dial-turn"><i></i></div>
+          <div class="dial-readout"><b id="dial-value"></b><span id="dial-unit"></span></div>
+        </div>
+      </div>
+      <label class="switch-row" id="cache-switch-row">
+        <span>Leave out cached answers</span>
+        <input id="cache-switch" type="checkbox" role="switch">
+        <span class="switch" aria-hidden="true"><i></i></span>
+      </label>
+    </div>
+    <div class="energy-result">
+      <div id="ranking" class="ranking" role="list"></div>
+      <p class="note" id="energy-note"></p>
+    </div>
+  </section>
+
+  <section id="quality" class="section" aria-labelledby="quality-title" hidden>
+    <h2 id="quality-title">Did compression change the answers?</h2>
+    <p class="lead" id="quality-lead"></p>
+    <div id="scores" class="scores" role="slider" tabindex="0" aria-label="Question">
+      <svg id="score-plot" aria-hidden="true"></svg>
+      <div id="score-lens" class="score-lens" aria-hidden="true"></div>
+    </div>
+    <div class="legend" id="score-legend"></div>
+    <blockquote id="question" class="question" aria-live="polite"></blockquote>
+    <div id="answers" class="pager" role="group" aria-label="Answers, swipe to compare" tabindex="0">
+      <div class="pager-strip"></div>
+    </div>
+    <p class="note">Long questions and answers are shortened here.</p>
+  </section>
+
+  <section id="cache" class="section" aria-labelledby="cache-title" hidden>
+    <h2 id="cache-title"></h2>
+    <p class="lead" id="cache-lead"></p>
+    <div class="segmented" id="cache-order" role="radiogroup" aria-label="Arrange the dots">
+      <i class="segment-thumb" aria-hidden="true"></i>
+      <button type="button" role="radio" aria-checked="true">As they came in</button>
+      <button type="button" role="radio" aria-checked="false">Sorted</button>
+    </div>
+    <canvas id="cache-canvas" role="img"></canvas>
+    <div class="cache-counts">
+      <p><i class="key hit"></i><b id="cache-hits"></b> from the cache</p>
+      <p><i class="key miss"></i><b id="cache-misses"></b> answered by an engine</p>
+    </div>
+    <p class="note" id="cache-note"></p>
+  </section>
+
+  <section id="speed" class="section" aria-labelledby="speed-title" hidden>
+    <h2 id="speed-title"></h2>
+    <p class="lead" id="speed-lead"></p>
+    <div class="ruler" id="ruler">
+      <div id="ruler-rows"></div>
+      <div id="ruler-axis" class="ruler-axis" aria-hidden="true"></div>
+      <div id="target" class="target" role="slider" tabindex="0" aria-label="Target for the first word, in seconds">
+        <i class="target-line"></i><b class="target-grip"></b>
+      </div>
+    </div>
+    <button type="button" id="target-reset" class="text-button"></button>
+  </section>
+</main>
+
+<nav id="dock" class="dock" aria-label="Sections">
+  <div class="dock-links" id="dock-links"><i class="dock-thumb" aria-hidden="true"></i></div>
+  <button type="button" id="open-sheet" class="dock-sheet">Numbers</button>
+</nav>
+
+<div id="scrim" class="scrim" hidden></div>
+<div id="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" hidden>
+  <div class="sheet-handle" id="sheet-handle">
+    <i aria-hidden="true"></i>
+    <h2 id="sheet-title">All numbers</h2>
+    <button type="button" id="close-sheet" class="sheet-close">Done</button>
+  </div>
+  <div class="sheet-body" id="sheet-body" tabindex="-1"></div>
+</div>
+
+<noscript><p class="noscript">This page needs JavaScript. The same results are in report.md.</p></noscript>
+<script type="application/json" id="data">DATA_JSON</script>
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>
