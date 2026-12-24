@@ -346,21 +346,24 @@ def compute_dashboard_4(records):
     overall_p95 = _p95(all_ttft)
     slo_met = (overall_p95 is not None and overall_p95 <= PREMIUM_P95_TTFT_SLO)
 
-    # Error budget: fraction of the SLO target consumed.
-    # A p95 of 0.5s on a 1.0s target = 50% consumed; a p95 of 2.0s = 100% (capped).
-    if overall_p95 is not None:
-        error_budget_consumed = min(overall_p95 / PREMIUM_P95_TTFT_SLO, 1.0)
-    else:
-        error_budget_consumed = None
+    # A p95 target allows 5% of requests to be slower than the target. That 5% is the error
+    # budget. The share used is not capped: 200% means twice as many slow requests as allowed.
+    allowed_slow_share = 0.05
+    slow_share = None
+    error_budget_consumed = None
+    if all_ttft:
+        slow_count = sum(1 for ttft in all_ttft if ttft > PREMIUM_P95_TTFT_SLO)
+        slow_share = slow_count / len(all_ttft)
+        error_budget_consumed = slow_share / allowed_slow_share
 
     overall = {
         "sample_count": len(all_ttft),
         "observed_p95_ttft": overall_p95,
         "slo_target": PREMIUM_P95_TTFT_SLO,
         "slo_met": slo_met,
-        "error_budget_total": 1.0,
+        "allowed_slow_share": allowed_slow_share,
+        "slow_share": slow_share,
         "error_budget_consumed": error_budget_consumed,
-        "error_budget_remaining": (1.0 - error_budget_consumed) if error_budget_consumed is not None else None,
         "free_tier_note": (
             f"Free-tier SLO (p95 TTFT < {FREE_P95_TTFT_SLO}s) cannot be evaluated "
             "— all benchmark traffic was sent as premium tier."
@@ -937,8 +940,10 @@ def format_markdown(dashboard_1, dashboard_2_semantic, dashboard_2_prefix, dashb
         f"- **Observed p95 TTFT:** {_fmt(overall['observed_p95_ttft'])} s",
         f"- **SLO target:** {overall['slo_target']} s",
         f"- **SLO status:** {slo_icon}",
-        f"- **Error budget consumed:** {_fmt(overall['error_budget_consumed'], '.1%')}",
-        f"- **Error budget remaining:** {_fmt(overall['error_budget_remaining'], '.1%')}",
+        f"- **Slower than the target:** {_fmt(overall['slow_share'], '.1%')} of requests"
+        f" ({overall['allowed_slow_share']:.0%} allowed)",
+        f"- **Error budget consumed:** {_fmt(overall['error_budget_consumed'], '.0%')}"
+        " (above 100% means more slow requests than allowed)",
         "",
     ]
 

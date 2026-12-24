@@ -93,8 +93,8 @@
     },
     {
       "id": 3,
-      "title": "Error Budget Consumed (Premium)",
-      "description": "p95 / SLO, capped at 1.0; same definition as generate_report.py",
+      "title": "Error Budget Used, Last Hour (Premium)",
+      "description": "Up to 5% of premium requests may take longer than 1 second to show their first word. This is the share of that allowance used in the last hour. Above 100%, more requests were slow than allowed. Same definition as generate_report.py.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",
@@ -106,11 +106,35 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "clamp_max(histogram_quantile(0.95, sum by (le)(rate(landauer_ttft_seconds_bucket{request_tier=\"premium\"}[5m]))) / 1.0, 1)",
+          "expr": "(1 - sum(increase(landauer_ttft_seconds_bucket{request_tier=\"premium\",le=\"1.0\"}[1h])) / sum(increase(landauer_ttft_seconds_count{request_tier=\"premium\"}[1h]))) / 0.05",
           "legendFormat": "budget consumed",
           "refId": "A"
         }
       ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        }
+      },
       "gridPos": {
         "h": 8,
         "w": 12,

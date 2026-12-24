@@ -126,6 +126,10 @@ class TenantStore:
                 return t
         return None
 
+    def tenant_ids(self) -> list[str]:
+        """Returns the ids of all loaded tenants, in the order they were configured."""
+        return [tenant.tenant_id for tenant in self.tenants]
+
     def replace_tenants(self, new_tenants: list[Tenant]) -> None:
         """
         Replaces the stored tenants atomically using copy-then-assign.

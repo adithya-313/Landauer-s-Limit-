@@ -11,7 +11,7 @@ import math
 import os
 from pathlib import Path
 import threading
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, get_args
 
 from prometheus_client import Counter
 
@@ -43,6 +43,34 @@ landauer_quota_refusals_total = Counter(
     ["tenant_id", "reason"],
     registry=metrics_registry,
 )
+
+
+# The two reasons a request can be refused, also used as the "reason" label in Prometheus.
+RefusalReason = Literal["quota_tokens", "quota_spend"]
+
+
+def prepare_tenant_metrics(tenant_ids: list[str], currency: str) -> None:
+    """Creates every usage counter at zero for each tenant, before the first request arrives.
+
+    Why this is needed: Prometheus works out growth by comparing two readings of a counter.
+    A counter that first appears with the value 1 has no earlier reading to compare with, so
+    increase() reports 0. Without this step, a tenant's first refused request would never show
+    up on the dashboard. Starting at zero gives Prometheus the "before" value.
+
+    Inputs:
+        tenant_ids: Ids of all configured tenants.
+        currency: Currency of config/pricing.yaml, used as a label on the cost counter.
+
+    Side effects:
+        Adds the label combinations to the Prometheus registry. Calling it again changes
+        nothing, because existing counters keep their value.
+    """
+    for tenant_id in tenant_ids:
+        for kind in ("prompt", "output"):
+            landauer_tenant_tokens_total.labels(tenant_id=tenant_id, kind=kind)
+        for reason in get_args(RefusalReason):
+            landauer_quota_refusals_total.labels(tenant_id=tenant_id, reason=reason)
+        landauer_tenant_energy_cost_total.labels(tenant_id=tenant_id, currency=currency)
 
 
 @dataclass
@@ -92,7 +120,7 @@ class QuotaEventWriter:
     def record_refusal(
         self,
         tenant_id: str,
-        reason: Literal["quota_tokens", "quota_spend"],
+        reason: RefusalReason,
         requested_tokens: int,
         available_tokens: float,
         spent_today: float,

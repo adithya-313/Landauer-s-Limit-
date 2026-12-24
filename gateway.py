@@ -76,7 +76,7 @@ from tenants import (
 # Phase 12: Pricing, Quotas, and Usage Metering
 from pricing import PricingConfig, default_pricing_path, energy_cost, load_pricing
 from quota import QuotaManager, estimate_prompt_tokens
-from metering import QuotaEventWriter, UsageEvent, UsageMeter
+from metering import QuotaEventWriter, UsageEvent, UsageMeter, prepare_tenant_metrics
 
 # Phase 9: Telemetry & Prometheus metrics
 from telemetry import (
@@ -313,6 +313,9 @@ async def on_startup():
         validate_no_key_overlap(pg_tenants, _admin_store)
         _tenant_store.replace_tenants(pg_tenants)
         logger.info("Loaded %d tenants from Postgres", len(pg_tenants))
+
+    # Must run after the tenant list is final, so tenants from Postgres are included too.
+    prepare_tenant_metrics(_tenant_store.tenant_ids(), _pricing.currency)
 
 
 @app.on_event("shutdown")
