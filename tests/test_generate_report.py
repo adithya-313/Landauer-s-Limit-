@@ -194,3 +194,16 @@ def test_main_stops_when_pricing_file_is_missing(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="does not exist"):
         gr.main()
     assert not (out_dir / "report.md").exists()
+
+
+def test_error_budget_is_share_of_allowed_slow_requests():
+    # 20 requests, 3 slower than 1 s: 15% slow, 5% allowed, so 300% of the budget is used.
+    # Exactly 1.0 s still meets the target.
+    records = [_rec(ttft=value) for value in [0.2] * 16 + [1.0] + [1.5, 4.0, 60.0]]
+    overall = gr.compute_dashboard_4(records)["overall"]
+    assert overall["slow_share"] == pytest.approx(0.15)
+    assert overall["error_budget_consumed"] == pytest.approx(3.0)
+
+    fast = gr.compute_dashboard_4([_rec(ttft=0.2)])["overall"]
+    assert fast["error_budget_consumed"] == 0
+    assert gr.compute_dashboard_4([])["overall"]["error_budget_consumed"] is None

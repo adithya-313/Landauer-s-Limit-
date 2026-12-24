@@ -99,8 +99,8 @@ Generated: 2026-10-01 07:46 UTC
 - **Observed p95 TTFT:** 5.938 s
 - **SLO target:** 1.0 s
 - **SLO status:** MISSED
-- **Error budget consumed:** 100.0%
-- **Error budget remaining:** 0.0%
+- **Slower than the target:** 7.5% of requests (5% allowed)
+- **Error budget consumed:** 149% (above 100% means more slow requests than allowed)
 
 ### Per-Combination Attainment
 
