@@ -1,0 +1,51 @@
+{
+  "concurrency": 10,
+  "config_files_missing": [],
+  "config_hashes": {
+    "config.yaml": "15262624fb183ede6437473fb0e118419b7950f9a80c578ebb3fafb323a5e190",
+    "deploy/gateway-config/config.yaml": "afb53cfb487d9140f0ece497dba0892b12c62e7bf3ba217a0618b7583784db54",
+    "deploy/gateway-config/tenants.yaml": "efff3e9e89000aac4a9f1019357424454ebe6b0f9f709848afd1bec66f41f067",
+    "models/manifest.yaml": "df376f5288669f9822c9c9298d4e98b4248c907e311484df73b808a0375e8eaf",
+    "tenants.yaml": "f51947b0c529b1a2c55b66c72d6e86bfb30bc77185ef880b87921c12b2f1c5c8"
+  },
+  "cuda_version": "13.2",
+  "duration_seconds": 60,
+  "engine": "llamacpp_local",
+  "engine_model": {
+    "id": "ollama/qwen2.5:1.5b",
+    "quantization": "Q4_K_M",
+    "revision": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"
+  },
+  "finished_at": "2026-12-24T23:39:56.478201+00:00",
+  "git_commit": "1ebbbb5f1631dd4aa127a214acb3b541b7610955",
+  "git_dirty": false,
+  "gpu_driver": "595.71",
+  "gpu_info_error": null,
+  "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "injected_failure": null,
+  "lockfile_hashes": {
+    "requirements-ci.lock": "f89f0dad86b5b885799dc37a1417b66c17b65d559af0bc43c5bac550d68b9a74",
+    "requirements-gateway.lock": "158d2f69b10025dc9af44661c3e533f2430a49f415b7c979d1181aa4036ac509",
+    "requirements-migrations.lock": "f4dc5380cef09115171c4f87970d20509a43a810bd8b9a79d8114aa1aa84fe11"
+  },
+  "model_revisions": {
+    "Qwen/Qwen2.5-0.5B-Instruct-GGUF": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "Qwen/Qwen2.5-1.5B-Instruct": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "Qwen/Qwen2.5-1.5B-Instruct-AWQ": "3ecffa0ceb27851800f45519bab9c457a04405e1",
+    "custom_runtime": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "ollama/qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+    "sentence-transformers/all-MiniLM-L6-v2": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+  },
+  "output_files": {
+    "archive/phase13/power_draw_61ce77ae-c5f6-4e2f-b4d5-ccec30206a81.log": "75a002ff2ee2d00dd946bee90ebec4e5fc0dbe779dfbdeaef10d1093db3877b0",
+    "archive/phase13/telemetry_61ce77ae-c5f6-4e2f-b4d5-ccec30206a81.jsonl": "bcb7bbe362d0b23a194656c8fabc456af270d7fe5bbc5273416397664546d292"
+  },
+  "quantization": "gguf_q4",
+  "routing_rule_set_version": null,
+  "run_id": "61ce77ae-c5f6-4e2f-b4d5-ccec30206a81",
+  "schema_version": 1,
+  "slo_version": null,
+  "started_at": "2026-12-24T23:38:29.655020+00:00",
+  "tracing_sample_ratio": 1.0,
+  "version_notes": "routing rule set versions start in Phase 17; config/slo.yaml starts in Phase 14"
+}
