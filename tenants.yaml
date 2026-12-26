@@ -1,4 +1,12 @@
 tenants:
+  - tenant_id: benchmark_cache
+    tier: premium
+    cache_mode: "isolated"
+    key_sha256: 29cdbf571f4926bad958f8ea93058b3d663deeba9f1e98010392e22710b9ec40
+  - tenant_id: benchmark
+    tier: premium
+    cache_mode: "off"
+    key_sha256: 215d77a6452243202ccf5f0c899d85b691f78bd3f73bbf153fd23d7e547d3737
   - tenant_id: local_dev
     tier: premium
     key_sha256: f5ab25eec8fa0b33bdbf04483ee53c594b61d3cc161277e67b120b22ca22fe3b
