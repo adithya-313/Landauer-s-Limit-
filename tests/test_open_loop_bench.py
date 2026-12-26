@@ -230,7 +230,7 @@ def test_docker_errors_are_shown(session: bench.Session, monkeypatch: pytest.Mon
         return bench.subprocess.CompletedProcess(command, 125 if failed else 0, "", "port is already allocated")
 
     monkeypatch.setattr(bench.subprocess, "run", fake_run)
-    with pytest.raises(bench.BenchmarkError, match="port is already allocated"):
+    with pytest.raises(bench.BenchmarkError, match="could not start vLLM: port is already"):
         bench.start_engine(session, session.config.configurations["vllm_awq"])
 
 
