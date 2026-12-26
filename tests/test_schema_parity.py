@@ -97,6 +97,9 @@ def test_require_tables_passes_when_all_tables_present():
         "CREATE TABLE public.usage_events (\n"
         "    id bigint NOT NULL\n"
         ");\n"
+        "CREATE TABLE public.open_loop_results (\n"
+        "    run_id text NOT NULL\n"
+        ");\n"
     )
     # Should complete without raising SystemExit
     require_tables(dump, "test_db")
