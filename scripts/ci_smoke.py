@@ -10,10 +10,10 @@ Validates end-to-end functionality of the running stack:
 3. Ask Grafana which dashboards it loaded, and run every chart's query through it.
    Grafana skips a broken dashboard file without failing, so only this shows that all of
    them really work.
-4. Find the traces of three requests in Jaeger: a full answer, a cached answer, and one refused
+4. Ask Prometheus for the link (exemplar) from the latency metric to the trace of the chat completion.
+5. Find the traces of three requests in Jaeger: a full answer, a cached answer, and one refused
    for its token limit. Each must have exactly the stages it went through, and the stage times
    must add up to the total. --save-traces also writes them to files.
-5. Ask Prometheus for the link (exemplar) from the latency metric to that same trace.
 
 Inputs:
 - Gateway and Grafana URLs via CLI flags (--gateway-url, --grafana-url)
@@ -422,6 +422,9 @@ def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool
 
     The question goes through Grafana's own connection, the same way its charts ask. Prometheus
     reads the gateway every 15 seconds, so this can take a moment.
+
+    Call this before sending any other request. A latency bucket keeps only its newest example,
+    so a later request with a similar latency would replace the link that is looked for here.
     """
     url = f"{grafana_url.rstrip('/')}/api/datasources/proxy/uid/prometheus/api/v1/query_exemplars"
     with httpx.Client(timeout=15.0, auth=("admin", admin_password)) as client:
@@ -434,16 +437,24 @@ def check_exemplar(grafana_url: str, admin_password: str, trace_id: str) -> bool
                 return False
             return response.status_code == 200 and trace_id in response.text
 
+        def open_trace() -> bool:
+            try:
+                response = client.get(
+                    f"{grafana_url.rstrip('/')}/api/datasources/proxy/uid/jaeger/api/traces/{trace_id}"
+                )
+            except httpx.HTTPError:
+                return False
+            return response.status_code == 200 and trace_id in response.text
+
         found = wait_for(fetch_exemplar, seconds=60)
-        opened = client.get(
-            f"{grafana_url.rstrip('/')}/api/datasources/proxy/uid/jaeger/api/traces/{trace_id}"
-        )
+        # The gateway sends traces in batches, so the trace can arrive after its link.
+        opened = found and wait_for(open_trace, seconds=30)
 
     if not found:
         print(f"FAIL: prometheus has no exemplar for trace {trace_id}")
         return False
-    if opened.status_code != 200 or trace_id not in opened.text:
-        print(f"FAIL: grafana cannot open trace {trace_id} in jaeger (status {opened.status_code})")
+    if not opened:
+        print(f"FAIL: grafana cannot open trace {trace_id} in jaeger")
         return False
     print("PASS: prometheus links the latency metric to the trace, and grafana can open it")
     return True
@@ -493,10 +504,11 @@ def main() -> None:
     dashboards_ok = check_grafana_dashboards(args.grafana_url, grafana_password)
 
     if trace_ids:
+        # First, because the other checks send requests that could replace the link.
+        exemplar_ok = check_exemplar(args.grafana_url, grafana_password, trace_ids[0])
         trace_ok = check_all_traces(
             args.gateway_url, args.jaeger_url, api_key, trace_ids[0], args.save_traces
         )
-        exemplar_ok = check_exemplar(args.grafana_url, grafana_password, trace_ids[0])
     else:
         print("FAIL: the gateway sent no X-Trace-Id (tracing off, or the request was not recorded)")
         trace_ok = exemplar_ok = False
