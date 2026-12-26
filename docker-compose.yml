@@ -14,6 +14,11 @@ services:
     environment:
       - LANDAUER_PG_DSN=postgresql://landauer:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/landauer
       - LANDAUER_GPU_METRICS_URL=http://host.docker.internal:8002/metrics
+      # Traces go to the jaeger service. Set LANDAUER_OTLP_ENDPOINT= (empty) to turn tracing off.
+      # The gateway does not wait for Jaeger, because it must also work when Jaeger is down.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=${LANDAUER_OTLP_ENDPOINT-http://jaeger:4318}
+      # Share of requests to record, 0 to 1. Empty means the measured default in tracing.py.
+      - LANDAUER_TRACE_SAMPLE_RATIO=${LANDAUER_TRACE_SAMPLE_RATIO:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -46,12 +51,31 @@ services:
 
   prometheus:
     image: prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94
+    # The first two options are the image's own defaults and must be repeated here. The third
+    # one stores exemplars, the links from a latency bucket to an example trace.
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--enable-feature=exemplar-storage"
     volumes:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
       - "127.0.0.1:${PROMETHEUS_HOST_PORT:-9090}:9090"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:9090/-/healthy || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  # Stores the traces and shows them at http://127.0.0.1:16686. Traces are kept in memory only
+  # and are gone after a restart. The OTLP ports are not published, so only containers can send.
+  jaeger:
+    image: jaegertracing/jaeger:2.22.0@sha256:836b967b5abcf1f7758066aa6b348619267a2f1459f72d472840570f9bd88a17
+    ports:
+      - "127.0.0.1:${JAEGER_HOST_PORT:-16686}:16686"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:13133/status || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 10

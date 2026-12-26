@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import httpx
 
@@ -70,6 +70,7 @@ async def run_benchmark(
     duration_seconds: int,
     run_id: str,
     injected_failure: Optional[str] = None,
+    prompts: Optional[Sequence[str]] = None,
 ) -> Path:
     """
     Runs a benchmark against the live gateway for `duration_seconds`.
@@ -88,6 +89,8 @@ async def run_benchmark(
         Unique ID for this run — caller provides it.
     injected_failure : str | None
         Failure type label from VALID_FAILURE_TYPES, or None for a clean run.
+    prompts : sequence of str | None
+        Questions to pick from at random, or None for the normal ten benchmark questions.
 
     Returns
     -------
@@ -117,7 +120,9 @@ async def run_benchmark(
         while time.monotonic() < deadline:
             await sem.acquire()
             task = asyncio.create_task(
-                _send_and_release(session, engine, run_id, run_metadata, telemetry_path, sem)
+                _send_and_release(
+                    session, engine, run_id, run_metadata, telemetry_path, sem, prompts
+                )
             )
             tasks.append(task)
             # Tiny yield so the event loop can start tasks.
@@ -139,6 +144,7 @@ async def _send_single_request(
     run_id: str,
     run_metadata: dict,
     telemetry_path: Path,
+    prompts: Optional[Sequence[str]] = None,
 ) -> None:
     """
     Sends one request to the gateway and writes one telemetry record.
@@ -157,8 +163,10 @@ async def _send_single_request(
         Metadata block attached to every telemetry record.
     telemetry_path : Path
         JSONL file to append this record to.
+    prompts : sequence of str | None
+        Questions to pick from, or None for the normal benchmark questions.
     """
-    prompt = random.choice(_BENCH_PROMPTS)
+    prompt = random.choice(_BENCH_PROMPTS if prompts is None else prompts)
     payload = {
         "model": "benchmark",
         "messages": [{"role": "user", "content": prompt}],
@@ -167,22 +175,29 @@ async def _send_single_request(
         "max_tokens": 50,
     }
 
-    t_start = time.monotonic()
+    # perf_counter, because time.monotonic() only moves every 15.6 ms on Windows. That is too
+    # coarse for cached answers, which take only a few milliseconds.
+    t_start = time.perf_counter()
     status_code = -1
     error_msg = None
     ttft_seconds = None
+    trace_id = None
+    cache_status = None
 
     try:
-        headers = {"X-API-Key": API_KEY}
+        # The run id ties the gateway's own telemetry and traces to this benchmark run.
+        headers = {"X-API-Key": API_KEY, "X-Run-Id": run_id}
         async with session.stream("POST", GATEWAY_URL, json=payload, headers=headers) as response:
             status_code = response.status_code
+            trace_id = response.headers.get("X-Trace-Id")
+            cache_status = response.headers.get("X-Cache")
             async for chunk in response.aiter_bytes():
                 if ttft_seconds is None and chunk:
-                    ttft_seconds = round(time.monotonic() - t_start, 4)
+                    ttft_seconds = round(time.perf_counter() - t_start, 4)
     except httpx.RequestError as exc:
         error_msg = str(exc) or type(exc).__name__
     finally:
-        latency_ms = round((time.monotonic() - t_start) * 1000, 2)
+        latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
 
     record = {
         "timestamp": time.time(),
@@ -192,6 +207,12 @@ async def _send_single_request(
     }
     if ttft_seconds is not None:
         record["client_ttft_seconds"] = ttft_seconds
+
+    # Optional fields: only present when the gateway sent them.
+    if trace_id is not None:
+        record["trace_id"] = trace_id
+    if cache_status is not None:
+        record["cache"] = cache_status
 
     if error_msg:
         record["error"] = error_msg
@@ -210,13 +231,16 @@ async def _send_and_release(
     run_metadata: dict,
     telemetry_path: Path,
     sem: asyncio.Semaphore,
+    prompts: Optional[Sequence[str]] = None,
 ) -> None:
     """
     Wrapper to ensure the semaphore is held for the full duration of the request.
     This prevents the loop from spawning unlimited background tasks.
     """
     try:
-        await _send_single_request(session, engine, run_id, run_metadata, telemetry_path)
+        await _send_single_request(
+            session, engine, run_id, run_metadata, telemetry_path, prompts
+        )
     finally:
         sem.release()
 

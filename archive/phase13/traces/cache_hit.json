@@ -1,0 +1,183 @@
+{
+  "processes": {
+    "p1": {
+      "serviceName": "landauer-gateway",
+      "tags": [
+        {
+          "key": "service.instance.id",
+          "type": "string",
+          "value": "7c17c3f8-2398-4f88-921a-344c5371c436"
+        },
+        {
+          "key": "telemetry.sdk.language",
+          "type": "string",
+          "value": "python"
+        },
+        {
+          "key": "telemetry.sdk.name",
+          "type": "string",
+          "value": "opentelemetry"
+        },
+        {
+          "key": "telemetry.sdk.version",
+          "type": "string",
+          "value": "1.46.2"
+        }
+      ]
+    }
+  },
+  "spans": [
+    {
+      "duration": 141,
+      "logs": [],
+      "operationName": "auth",
+      "processID": "p1",
+      "references": [
+        {
+          "refType": "CHILD_OF",
+          "spanID": "0ca0ccd4bbf97369",
+          "traceID": "f0867269f0baa1b0a17544d8514e15d5"
+        }
+      ],
+      "spanID": "2181020343072e09",
+      "startTime": 1798150974663822,
+      "tags": [
+        {
+          "key": "otel.scope.name",
+          "type": "string",
+          "value": "landauer.gateway"
+        },
+        {
+          "key": "span.kind",
+          "type": "string",
+          "value": "internal"
+        }
+      ],
+      "traceID": "f0867269f0baa1b0a17544d8514e15d5",
+      "warnings": null
+    },
+    {
+      "duration": 3812,
+      "logs": [],
+      "operationName": "guardrail",
+      "processID": "p1",
+      "references": [
+        {
+          "refType": "CHILD_OF",
+          "spanID": "0ca0ccd4bbf97369",
+          "traceID": "f0867269f0baa1b0a17544d8514e15d5"
+        }
+      ],
+      "spanID": "0927ec1cd226695f",
+      "startTime": 1798150974664927,
+      "tags": [
+        {
+          "key": "otel.scope.name",
+          "type": "string",
+          "value": "landauer.gateway"
+        },
+        {
+          "key": "landauer.guardrail.score",
+          "type": "float64",
+          "value": 0.17107096314430237
+        },
+        {
+          "key": "span.kind",
+          "type": "string",
+          "value": "internal"
+        }
+      ],
+      "traceID": "f0867269f0baa1b0a17544d8514e15d5",
+      "warnings": null
+    },
+    {
+      "duration": 6974,
+      "logs": [],
+      "operationName": "cache",
+      "processID": "p1",
+      "references": [
+        {
+          "refType": "CHILD_OF",
+          "spanID": "0ca0ccd4bbf97369",
+          "traceID": "f0867269f0baa1b0a17544d8514e15d5"
+        }
+      ],
+      "spanID": "635f654fafefde6d",
+      "startTime": 1798150974668810,
+      "tags": [
+        {
+          "key": "otel.scope.name",
+          "type": "string",
+          "value": "landauer.gateway"
+        },
+        {
+          "key": "landauer.cache.hit",
+          "type": "bool",
+          "value": true
+        },
+        {
+          "key": "landauer.cache.mode",
+          "type": "string",
+          "value": "isolated"
+        },
+        {
+          "key": "span.kind",
+          "type": "string",
+          "value": "internal"
+        }
+      ],
+      "traceID": "f0867269f0baa1b0a17544d8514e15d5",
+      "warnings": null
+    },
+    {
+      "duration": 14368,
+      "logs": [],
+      "operationName": "chat_completion",
+      "processID": "p1",
+      "references": [],
+      "spanID": "0ca0ccd4bbf97369",
+      "startTime": 1798150974663793,
+      "tags": [
+        {
+          "key": "otel.scope.name",
+          "type": "string",
+          "value": "landauer.gateway"
+        },
+        {
+          "key": "http.status_code",
+          "type": "int64",
+          "value": 200
+        },
+        {
+          "key": "landauer.engine_requested",
+          "type": "string",
+          "value": "vllm_local"
+        },
+        {
+          "key": "landauer.run_id",
+          "type": "string",
+          "value": "live"
+        },
+        {
+          "key": "landauer.tenant_id",
+          "type": "string",
+          "value": "ci_smoke_tenant"
+        },
+        {
+          "key": "landauer.tier",
+          "type": "string",
+          "value": "premium"
+        },
+        {
+          "key": "span.kind",
+          "type": "string",
+          "value": "server"
+        }
+      ],
+      "traceID": "f0867269f0baa1b0a17544d8514e15d5",
+      "warnings": null
+    }
+  ],
+  "traceID": "f0867269f0baa1b0a17544d8514e15d5",
+  "warnings": null
+}

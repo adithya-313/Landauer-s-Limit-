@@ -553,6 +553,18 @@ def extract_raw_key(request: Request) -> Optional[str]:
     return None
 
 
+def _end_auth_span(request: Request) -> None:
+    """
+    Ends the "auth" stage of the request's trace once the key has been accepted.
+
+    TraceMiddleware (tracing.py) starts it, but only on the chat route, so other routes have
+    none. If the key is refused, TraceMiddleware ends the stage itself and marks it as refused.
+    """
+    auth_span = getattr(request.state, "auth_span", None)
+    if auth_span is not None:
+        auth_span.end()
+
+
 def make_api_key_middleware(
     store: TenantStore,
     admin_store: Optional[AdminStore] = None,
@@ -616,6 +628,7 @@ def make_api_key_middleware(
         request.state.role = "tenant"
         request.state.cache_mode = tenant.cache_mode
 
+        _end_auth_span(request)
         return await call_next(request)
 
     return api_key_middleware

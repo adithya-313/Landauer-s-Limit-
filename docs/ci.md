@@ -17,8 +17,8 @@ The CI pipeline runs via GitHub Actions (`.github/workflows/ci.yml`) on `ubuntu-
 ### Job 2: `stack-smoke`
 - **Credential Generation**: Dynamically provisions random secrets for Postgres, Grafana, and Gateway API keys using `secrets.token_urlsafe`, masking values with `::add-mask::`.
 - **Model Acquisition**: Restores or downloads `qwen2.5-0.5b-instruct-q4_k_m.gguf` from Hugging Face and verifies its SHA256 checksum.
-- **Docker Compose Stack**: Builds images and starts Postgres, Prometheus, Grafana, llama.cpp, and Gateway with healthcheck barriers.
-- **Smoke Validation**: Runs `scripts/ci_smoke.py` validating authenticated SSE token streaming from the gateway and Grafana database health.
+- **Docker Compose Stack**: Builds images and starts Postgres, Prometheus, Jaeger, Grafana, llama.cpp, and Gateway with healthcheck barriers.
+- **Smoke Validation**: Runs `scripts/ci_smoke.py` validating authenticated SSE token streaming from the gateway, Grafana database health, the request's trace in Jaeger (every stage present, stage times adding up to the total) and the link from the latency metric to that trace.
 - **Cleanup**: Purges containers, networks, and named/anonymous volumes via `docker compose down --volumes`.
 
 ---

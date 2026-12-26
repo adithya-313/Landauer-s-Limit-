@@ -127,6 +127,7 @@ class QuotaEventWriter:
         spend_cap: Optional[float],
         tokens_per_minute: Optional[int],
         timestamp: Optional[datetime] = None,
+        trace_id: Optional[str] = None,
     ) -> bool:
         """Records a quota refusal event to the audit log and increments refusal metrics.
 
@@ -140,6 +141,7 @@ class QuotaEventWriter:
             spend_cap: Configured daily spend cap (or None).
             tokens_per_minute: Configured token bucket capacity (or None).
             timestamp: Event timestamp (defaults to current UTC time).
+            trace_id: Id of the request's trace in Jaeger, or None if it was not recorded.
 
         Returns:
             bool: True if written successfully to disk, False on filesystem error.
@@ -161,6 +163,7 @@ class QuotaEventWriter:
         ts = timestamp if timestamp is not None else datetime.now(timezone.utc)
         record = {
             "timestamp": ts.isoformat(),
+            "trace_id": trace_id,
             "tenant_id": tenant_id,
             "reason": reason,
             "requested_tokens": requested_tokens,

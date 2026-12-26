@@ -94,6 +94,7 @@ def mock_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
         max_tokens: int,
         response_queue: Any,
         messages: Any = None,
+        **trace_arguments: Any,
     ) -> str:
         # Deliver 3 tokens into the response queue
         await response_queue.put({"type": "token", "content": "token1 "})
@@ -292,6 +293,7 @@ def test_gateway_output_tokens_matches_telemetry_event(
         max_tokens: int,
         response_queue: Any,
         messages: Any = None,
+        **trace_arguments: Any,
     ) -> str:
         # Deliver 3 pieces for tenant A, 5 pieces for tenant B
         if "tenant_a" in prompt:
