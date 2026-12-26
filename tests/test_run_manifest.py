@@ -17,6 +17,7 @@ from run_with_manifest import (
     write_manifest,
 )
 from scripts.verify_run_manifest import verify_run_manifest_file
+from slo import load_slo
 
 
 def _create_mock_environment(tmp_path: Path) -> Dict[str, Any]:
@@ -115,7 +116,7 @@ def test_build_manifest_fields(tmp_path):
         assert field in manifest, f"Missing required field: {field}"
 
     assert manifest["routing_rule_set_version"] is None
-    assert manifest["slo_version"] is None
+    assert manifest["slo_version"] == load_slo().version
     assert "routing rule set versions start in Phase 17" in manifest["version_notes"]
     assert manifest["engine_model"]["id"] == "custom_runtime"
     assert manifest["model_revisions"]["custom_runtime"] == "rev111"

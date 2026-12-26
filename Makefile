@@ -30,7 +30,8 @@ TYPECHECK_MODULES := \
 	quota.py \
 	metering.py \
 	tracing.py \
-	scripts/measure_tracing_overhead.py
+	scripts/measure_tracing_overhead.py \
+	slo.py
 
 # CI test files executed in headless, CPU-only environments
 CI_TEST_FILES := \
@@ -61,7 +62,8 @@ CI_TEST_FILES := \
 	tests/test_phase12_metering.py \
 	tests/test_phase12_gateway_quota.py \
 	tests/test_phase13_tracing.py \
-	tests/test_tracing_overhead.py
+	tests/test_tracing_overhead.py \
+	tests/test_slo.py
 
 # GPU and live-server test files executed locally on GPU-enabled infrastructure
 GPU_TEST_FILES := \

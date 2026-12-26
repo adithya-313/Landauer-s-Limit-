@@ -138,7 +138,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `engine_model` | `dict` | Model metadata entry from models/manifest.yaml for the active engine. |
 | `model_revisions` | `dict[str, str]` | Pinned model repository revisions (git commit SHAs). |
 | `routing_rule_set_version` | `str` | Active routing rule set version string from config.yaml. |
-| `slo_version` | `str` | Active service level objective policy version from config.yaml. |
+| `slo_version` | `str` | Active service level objective policy version from config/slo.yaml. |
 | `version_notes` | `str` | Reproducibility notes and assumptions recorded for this run. |
 | `gpu_name` | `str | None` | GPU hardware name reported by nvidia-smi. |
 | `gpu_driver` | `str | None` | GPU driver version string reported by nvidia-smi. |
