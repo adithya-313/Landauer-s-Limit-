@@ -17,10 +17,15 @@ from typing import AsyncIterator, Dict, Any
 
 import httpx
 
+from .base import copy_client_settings
+
 logger = logging.getLogger("LlamaCppAdapter")
 
 # Default endpoint for a local Ollama server.
 DEFAULT_BASE_URL = "http://localhost:11434"
+
+# Our name for a setting -> Ollama's name for it.
+OLLAMA_SETTING_NAMES = {"max_tokens": "num_predict", "temperature": "temperature"}
 
 
 class LlamaCppAdapter:
@@ -71,6 +76,12 @@ class LlamaCppAdapter:
             "prompt": prompt,
             "stream": True,
         }
+        # Ollama reads these settings from a nested "options" object and calls the answer
+        # length "num_predict".
+        ollama_options: Dict[str, Any] = {}
+        copy_client_settings(ollama_options, kwargs.get("engine_options"), OLLAMA_SETTING_NAMES)
+        if ollama_options:
+            payload["options"] = ollama_options
 
         try:
             async with self._client.stream(

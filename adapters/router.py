@@ -135,7 +135,8 @@ class EngineRouter:
     # ------------------------------------------------------------------
 
     async def route_request(
-        self, engine_name: str, prompt: str, tier: str = "free", max_tokens: int = 100, messages: Optional[list[dict]] = None
+        self, engine_name: str, prompt: str, tier: str = "free", max_tokens: int = 100, messages: Optional[list[dict]] = None,
+        engine_options: Optional[dict[str, Any]] = None,
     ) -> AsyncIterator[str]:
         """
         Routes the request to the primary engine. If that engine fails,
@@ -152,6 +153,9 @@ class EngineRouter:
             The tier of the request.
         max_tokens : int
             The maximum number of tokens to generate.
+        engine_options : dict, optional
+            Settings the client chose itself, such as {"max_tokens": 128, "temperature": 0.0}.
+            A missing setting means the engine uses its own default.
 
         Yields
         ------
@@ -176,7 +180,10 @@ class EngineRouter:
 
         # Step 3: Attempt generation on the primary engine.
         try:
-            async for token in adapter.generate(prompt, tier=tier, max_tokens=max_tokens, messages=messages):
+            async for token in adapter.generate(
+                prompt, tier=tier, max_tokens=max_tokens, messages=messages,
+                engine_options=engine_options,
+            ):
                 yield token
             # If we get here the stream completed successfully.
             return
@@ -201,7 +208,9 @@ class EngineRouter:
             "Falling back from '%s' to '%s'.",
             engine_name, fallback_name,
         )
-        async for token in fallback_adapter.generate(prompt, tier=tier, messages=messages):
+        async for token in fallback_adapter.generate(
+            prompt, tier=tier, messages=messages, engine_options=engine_options
+        ):
             yield token
 
     async def health_check(self, engine_name: str = "vllm_local") -> dict:

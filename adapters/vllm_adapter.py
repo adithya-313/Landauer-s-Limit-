@@ -21,6 +21,8 @@ from typing import AsyncIterator, Dict, Any
 
 import httpx
 
+from .base import OPENAI_SETTING_NAMES, copy_client_settings
+
 logger = logging.getLogger("VLLMAdapter")
 
 # Default endpoint for a local vLLM server running in OpenAI-compatible mode.
@@ -148,6 +150,7 @@ class VLLMAdapter:
             "messages": [{"role": "user", "content": prompt}],
             "stream": True,
         }
+        copy_client_settings(payload, kwargs.get("engine_options"), OPENAI_SETTING_NAMES)
 
         try:
             async with self._client.stream(
