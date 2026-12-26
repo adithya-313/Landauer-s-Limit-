@@ -138,7 +138,10 @@ def check_is_down(urls: list[str]) -> None:
             continue  # Nothing listens there, as wanted.
         except httpx.HTTPError:
             pass  # Something accepted the connection but did not answer well. It is running.
-        raise BenchmarkError(f"Something is running at {url}. Stop it, then start this again.")
+        raise BenchmarkError(
+            f'Something is running at {url}. Stop it, then start this again. '
+            "\"docker ps\" shows if it is a container, also one of another project."
+        )
 
 
 def read_gpu_load() -> float:
@@ -216,7 +219,9 @@ def start_engine(session: Session, configuration: Configuration) -> None:
         "-v", f"{client.model_volume}:/root/.cache/huggingface",
         client.engine_image, *configuration.server_args,
     ]
-    subprocess.run(command, check=True, capture_output=True, text=True)
+    started = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if started.returncode != 0:
+        raise BenchmarkError(f"Docker could not start vLLM: {started.stderr.strip()}")
     print("Starting vLLM. The first time it downloads the model.", flush=True)
 
     deadline = time.monotonic() + ENGINE_START_SECONDS
@@ -591,6 +596,8 @@ def command_run(session: Session, name: str) -> None:
     api_key = get_api_key(session, "LANDAUER_BENCH_API_KEY")
     check_code_is_committed(session)
     starts_server = bool(configuration.server_args) and not session.rehearsal
+    if starts_server:
+        stop_engine()  # One of ours that was left over would look like a foreign engine below.
     if not session.rehearsal:
         check_is_down(configuration.must_be_down)
         if not starts_server:

@@ -45,7 +45,8 @@ client:
 #   not_run     - if present, the reason why it is not measured. The report repeats it.
 #   server_args - if present, the runner starts this vLLM server itself and stops it afterwards.
 #   must_be_down - addresses that must not answer. The gateway would send requests there if
-#                 vLLM fails, and we would measure the wrong engine without noticing.
+#                 vLLM fails, and we would measure the wrong engine without noticing. For the vLLM
+#                 configurations, 8001 is also the port that our own server needs.
 configurations:
   vllm_awq:
     engine: vllm_local
@@ -54,7 +55,7 @@ configurations:
     gateway_url: http://gateway:8080
     direct_model: Qwen/Qwen2.5-1.5B-Instruct-AWQ
     capacity_prompts: 198
-    must_be_down: ["http://127.0.0.1:11434"]
+    must_be_down: ["http://127.0.0.1:8001", "http://127.0.0.1:11434"]
     server_args:
       ["--model", "Qwen/Qwen2.5-1.5B-Instruct-AWQ", "--revision", "3ecffa0ceb27851800f45519bab9c457a04405e1",
        "--quantization", "awq", "--gpu-memory-utilization", "0.70", "--max-model-len", "2048",
@@ -67,7 +68,7 @@ configurations:
     gateway_url: http://gateway:8080
     direct_model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8
     capacity_prompts: 198
-    must_be_down: ["http://127.0.0.1:11434"]
+    must_be_down: ["http://127.0.0.1:8001", "http://127.0.0.1:11434"]
     server_args:
       ["--model", "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8", "--revision", "980229dd1b72da88536f850553a1cb9187fabc83",
        "--gpu-memory-utilization", "0.70", "--max-model-len", "2048", "--no-enable-prefix-caching"]

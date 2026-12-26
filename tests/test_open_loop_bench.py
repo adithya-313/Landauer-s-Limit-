@@ -223,6 +223,24 @@ def test_another_running_engine_stops_the_benchmark(monkeypatch: pytest.MonkeyPa
             bench.check_is_down(["http://down", url])
 
 
+def test_docker_errors_are_shown(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A port that is taken must be named, not hidden behind "exit status 125"."""
+    def fake_run(command: list[str], **options: Any) -> Any:
+        failed = command[:2] == ["docker", "run"]
+        return bench.subprocess.CompletedProcess(command, 125 if failed else 0, "", "port is already allocated")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    with pytest.raises(bench.BenchmarkError, match="port is already allocated"):
+        bench.start_engine(session, session.config.configurations["vllm_awq"])
+
+
+def test_vllm_needs_its_port_to_be_free() -> None:
+    """Another project may use port 8001. That must be noticed before anything is started."""
+    for configuration in load_benchmark_config().configurations.values():
+        if configuration.server_args:
+            assert "http://127.0.0.1:8001" in configuration.must_be_down
+
+
 def test_uncommitted_code_is_refused(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
     """The manifest would name a commit that is not the code that ran."""
     session.rehearsal = False
