@@ -51,8 +51,19 @@ logger = logging.getLogger("tracing")
 
 STAGES = ("auth", "guardrail", "cache", "quota", "admission", "routing", "engine")
 
-# Records every request until the overhead has been measured on the project's laptop with
-# scripts/measure_tracing_overhead.py. That measurement decides the final value.
+# Share of requests to record when LANDAUER_TRACE_SAMPLE_RATIO is not set.
+#
+# Measured on the project's laptop with cached answers and 10 users at once, which keeps the
+# gateway fully busy (archive/phase13/cached_answers/tracing_overhead.md):
+#   off:  322.37 ms
+#   100%: +6.69 ms (2.1%), between +5.47 and +11.06 ms in all four rounds
+#   50%:  +7.42 ms, so not cheaper than 100%
+#   10%:  +2.36 ms, but between -9.54 and +7.52 ms, so its real cost is unclear
+# The noise was 2.34 ms. By the script's rule no setting is free, so this value is a decision:
+# - 50% loses half of the traces and showed no saving.
+# - 10% would save about 4 ms at full load, but lose 90% of the traces, and with them most of
+#   the slow and refused requests that tracing is there to explain.
+# A gateway with much more traffic can lower the ratio with the environment variable.
 DEFAULT_SAMPLE_RATIO = 1.0
 
 ROOT_SPAN_NAME = "chat_completion"
