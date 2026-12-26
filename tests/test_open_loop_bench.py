@@ -235,10 +235,113 @@ def test_docker_errors_are_shown(session: bench.Session, monkeypatch: pytest.Mon
 
 
 def test_vllm_needs_its_port_to_be_free() -> None:
-    """Another project may use port 8001. That must be noticed before anything is started."""
+    """Another project may use the port. That must be noticed before anything is started."""
     for configuration in load_benchmark_config().configurations.values():
         if configuration.server_args:
-            assert "http://127.0.0.1:8001" in configuration.must_be_down
+            assert "http://127.0.0.1:8011" in configuration.must_be_down
+
+
+def test_gateway_and_benchmark_use_the_same_vllm_port() -> None:
+    """The port is written in two files. If they differ, the gateway finds no engine."""
+    from engine_config import load_engine_specs
+
+    config = load_benchmark_config()
+    specs = {spec.id: spec for spec in load_engine_specs("deploy/gateway-config/config.yaml")}
+    for configuration in config.configurations.values():
+        if configuration.server_args:
+            assert configuration.direct_url.endswith(f":{config.client.engine_port}")
+            assert specs[configuration.engine].url == f"{configuration.direct_url}/v1"
+
+
+def test_unattended_night_survives_problems(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One engine fails completely. The others are still measured and the problem is reported."""
+    monkeypatch.setattr(bench, "keep_computer_awake", lambda: None)
+    monkeypatch.setattr(bench, "check_is_down", lambda urls: None)
+    events = []
+
+    @bench.contextmanager
+    def fake_server(name: str, command: list[str], ready_url: str) -> Any:
+        events.append(f"start {name}")
+        try:
+            yield
+        finally:
+            events.append(f"stop {name}")
+
+    def fake_run(session: bench.Session, name: str) -> None:
+        events.append(name)
+        if name == "ollama_q4":
+            raise RuntimeError("model is missing")
+
+    monkeypatch.setattr(bench, "background_server", fake_server)
+    monkeypatch.setattr(bench, "command_run", fake_run)
+    with pytest.raises(bench.BenchmarkError, match="ollama_q4: RuntimeError: model is missing"):
+        bench.command_all(session)
+    assert events == [
+        "start ollama_q4", "ollama_q4", "stop ollama_q4", "vllm_awq", "vllm_int8",
+        "start custom_4bit", "custom_4bit", "stop custom_4bit",
+    ]
+
+
+def test_a_failed_run_is_tried_once_more(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first try fails and the second works. Two failures in a row are an error."""
+    monkeypatch.setattr(bench, "RETRY_PAUSE_SECONDS", 0)
+    real_measure, tries = bench.measure, []
+
+    def flaky(session: bench.Session, spec: bench.RunSpec) -> dict[str, Any]:
+        tries.append(spec)
+        if len(tries) == 1:
+            raise bench.BenchmarkError("short problem")
+        return real_measure(session, spec)
+
+    spec = _one_run(session)
+    monkeypatch.setattr(bench, "measure", flaky)
+    bench.measure_all(session, [spec])
+    assert len(tries) == 2 and bench.is_finished(spec.folder)
+
+    def broken(session: bench.Session, spec: bench.RunSpec) -> dict[str, Any]:
+        raise bench.BenchmarkError("still broken")
+
+    monkeypatch.setattr(bench, "measure", broken)
+    (spec.folder / "manifest.json").unlink()
+    with pytest.raises(bench.BenchmarkError, match="still broken"):
+        bench.measure_all(session, [spec])
+
+
+def test_background_server_is_started_and_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Uses a real small web server. One that ends at once is reported with its log."""
+    import socket
+
+    monkeypatch.setattr(bench, "SERVER_LOG_DIR", tmp_path)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    command = [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1"]
+    with bench.background_server("web", command, url):
+        assert bench.httpx.get(url).status_code == 200
+    bench.check_is_down([url])
+    with pytest.raises(bench.BenchmarkError, match="no model"):
+        with bench.background_server("bad", [sys.executable, "-c", "raise SystemExit('no model')"], url):
+            pass
+
+
+def test_load_of_other_containers_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Our own containers do not count, and a Docker problem gives None instead of 0."""
+    output = "landauer-gateway-1 50.00%\nproject-ashfall-triton-1 12.50%\nproject-ashfall-redis-1 0.50%\n"
+
+    def fake_run(command: list[str], **options: Any) -> Any:
+        return bench.subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    assert bench.read_other_containers() == {"containers": 2, "cpu_percent": 13.0}
+    output = "strange text\n"
+    assert bench.read_other_containers() is None
 
 
 def test_uncommitted_code_is_refused(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:

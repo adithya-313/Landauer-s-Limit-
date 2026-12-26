@@ -19,6 +19,7 @@ It can be stopped at any time. Started again, it skips every run that has a mani
 
 Usage:
     python scripts/run_open_loop_bench.py run vllm_awq
+    python scripts/run_open_loop_bench.py all            everything, for hours without a person
     python scripts/run_open_loop_bench.py cache          the scenario that measures the cache
     python scripts/run_open_loop_bench.py status         what is done and what is left
     python scripts/run_open_loop_bench.py store          copy finished runs into Postgres
@@ -32,6 +33,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -85,9 +88,14 @@ TOOL_ENDS_LINE = "Serving Benchmark Result"
 POWER_COMMAND = ["nvidia-smi", "--query-gpu=power.draw", "--format=csv", "-l", "1"]
 
 ENGINE_CONTAINER = "landauer_bench_engine"
-ENGINE_URL = "http://127.0.0.1:8001/v1/models"
 # The first start downloads the model, 1 to 2 GB, possibly over a phone hotspot.
-ENGINE_START_SECONDS = 1800
+ENGINE_START_SECONDS = 3600
+
+
+RETRY_PAUSE_SECONDS = 30.0
+
+# Output of the servers that "all" starts. The folder is ignored by git.
+SERVER_LOG_DIR = REPO_ROOT / "runs" / "server_logs"
 
 
 class BenchmarkError(RuntimeError):
@@ -177,6 +185,27 @@ def wait_for_idle_gpu(session: Session) -> None:
         time.sleep(1.0)
 
 
+def read_other_containers() -> Optional[dict[str, float]]:
+    """
+    Returns how busy the Docker containers of other projects are, or None if Docker cannot tell.
+
+    They share processor and memory with us and can slow a run down. Stopping them is not always
+    possible, so every manifest stores this and the report says it.
+
+    Example: {"containers": 6, "cpu_percent": 35.0}. 100% is one processor core.
+    """
+    command = ["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}"]
+    try:
+        output = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True).stdout
+        loads = [
+            float(line.split()[1].rstrip("%"))
+            for line in output.splitlines() if not line.startswith("landauer")
+        ]
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return None
+    return {"containers": len(loads), "cpu_percent": round(sum(loads), 1)}
+
+
 def check_code_is_committed(session: Session) -> None:
     """The manifest names a commit. With uncommitted changes that commit is not what really ran."""
     _, has_changes = manifests.get_git_info()
@@ -214,7 +243,7 @@ def start_engine(session: Session, configuration: Configuration) -> None:
     client = session.config.client
     stop_engine()
     command = [
-        "docker", "run", "-d", "--name", ENGINE_CONTAINER, "--gpus", "all", "-p", "8001:8000",
+        "docker", "run", "-d", "--name", ENGINE_CONTAINER, "--gpus", "all", "-p", f"{client.engine_port}:8000",
         "-e", "VLLM_WSL2_ENABLE_PIN_MEMORY=1",
         "-v", f"{client.model_volume}:/root/.cache/huggingface",
         client.engine_image, *configuration.server_args,
@@ -227,7 +256,7 @@ def start_engine(session: Session, configuration: Configuration) -> None:
     deadline = time.monotonic() + ENGINE_START_SECONDS
     while time.monotonic() < deadline:
         try:
-            if httpx.get(ENGINE_URL, timeout=3.0).status_code == 200:
+            if httpx.get(f"http://127.0.0.1:{client.engine_port}/v1/models", timeout=3.0).status_code == 200:
                 verify_container_files(configuration.direct_model)
                 return
         except httpx.HTTPError:
@@ -410,7 +439,10 @@ def write_json(path: Path, content: dict[str, Any]) -> None:
     path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
 
 
-def write_manifest(session: Session, spec: RunSpec, run_id: str, started_at: str, duration_s: float) -> None:
+def write_manifest(
+    session: Session, spec: RunSpec, run_id: str, started_at: str, duration_s: float,
+    other_containers: Optional[dict[str, float]],
+) -> None:
     """
     Writes manifest.json, which marks the run as finished.
 
@@ -442,7 +474,7 @@ def write_manifest(session: Session, spec: RunSpec, run_id: str, started_at: str
         "request_rate": spec.rate, "arrivals": "poisson", "seed": spec.seed,
         "repetition": spec.repetition, "prompts": spec.prompt_count,
         "client": session.local_client or session.config.client.image,
-        "rehearsal": session.rehearsal,
+        "rehearsal": session.rehearsal, "other_containers": other_containers,
     }
     write_json(spec.folder / "manifest.json", manifest)
 
@@ -463,6 +495,7 @@ def check_answer_length(records: list[RequestRecord], limit: int) -> None:
 def measure(session: Session, spec: RunSpec) -> dict[str, Any]:
     """Makes one complete run and saves its four files. Returns the content of result.json."""
     wait_for_idle_gpu(session)
+    other_containers = None if session.rehearsal else read_other_containers()
     if spec.folder.exists():
         shutil.rmtree(spec.folder)  # Leftovers of a run that was interrupted: it has no manifest.
     spec.folder.mkdir(parents=True)
@@ -491,7 +524,7 @@ def measure(session: Session, spec: RunSpec) -> dict[str, Any]:
         "tool_goodput": raw["request_goodput"], "tool_failed": raw["failed"],
     })
     write_json(spec.folder / "result.json", result)
-    write_manifest(session, spec, run_id, started_at, raw["duration"])
+    write_manifest(session, spec, run_id, started_at, raw["duration"], other_containers)
     return result
 
 
@@ -582,10 +615,22 @@ def print_result(position: str, spec: RunSpec, result: dict[str, Any]) -> None:
 
 
 def measure_all(session: Session, runs: list[RunSpec]) -> None:
-    """Makes every run that is not finished yet."""
+    """
+    Makes every run that is not finished yet.
+
+    A run that fails is tried once more after a pause, because a short problem should not end a
+    whole night. If it fails again, the error is raised.
+    """
     for number, spec in enumerate(runs, start=1):
-        if not is_finished(spec.folder):
-            print_result(f"{number}/{len(runs)}", spec, measure(session, spec))
+        if is_finished(spec.folder):
+            continue
+        try:
+            result = measure(session, spec)
+        except BenchmarkError as exc:
+            print(f"Run {number} failed and is tried once more: {exc}", flush=True)
+            time.sleep(RETRY_PAUSE_SECONDS)
+            result = measure(session, spec)
+        print_result(f"{number}/{len(runs)}", spec, result)
 
 
 def command_run(session: Session, name: str) -> None:
@@ -683,6 +728,85 @@ def fill_cache(session: Session, configuration: Configuration, api_key: str) -> 
             raise BenchmarkError(f"The answer to '{question}' was never cached.")
 
 
+@contextmanager
+def background_server(name: str, command: list[str], ready_url: str) -> Iterator[None]:
+    """
+    Runs a server program while the "with" block works, and always stops it afterwards.
+
+    It counts as ready when ready_url answers anything, also an error like 404. Raises
+    BenchmarkError if the program ends early or does not answer within 10 minutes.
+    """
+    SERVER_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = SERVER_LOG_DIR / f"{name}.log"
+    with log_path.open("wb") as log_file:
+        try:
+            process = subprocess.Popen(command, stdout=log_file, stderr=subprocess.STDOUT)
+        except OSError as exc:
+            raise BenchmarkError(f"Cannot start {name}: {exc}") from exc
+        try:
+            deadline = time.monotonic() + 600
+            while True:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    end = log_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+                    raise BenchmarkError(f"{name} did not get ready. End of its log:\n{end}")
+                try:
+                    httpx.get(ready_url, timeout=3.0)
+                    break
+                except httpx.HTTPError:
+                    time.sleep(1.0)
+            yield
+        finally:
+            if sys.platform == "win32":
+                # /T also ends the programs it started. Ollama runs the model in such a child, which
+                # would otherwise keep the GPU memory.
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+            else:
+                process.terminate()
+            process.wait(timeout=60)
+
+
+def keep_computer_awake() -> None:
+    """Asks Windows not to sleep until this program ends. Other systems are left as they are."""
+    if sys.platform == "win32":
+        import ctypes
+
+        # ES_CONTINUOUS (0x80000000) keeps the request active, ES_SYSTEM_REQUIRED (1) means awake.
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+
+
+def command_all(session: Session) -> None:
+    """
+    Measures everything in the configured order and starts and stops every server itself.
+
+    A configuration that fails does not stop the others. Its error is shown again at the end, and
+    the next call of this command continues where it failed.
+    """
+    keep_computer_awake()
+    servers = {
+        "ollama_q4": (["ollama", "serve"], "http://127.0.0.1:11434"),
+        "custom_4bit": ([sys.executable, "scripts/serve_custom_runtime.py"], "http://127.0.0.1:8091"),
+    }
+    problems = []
+    for name in session.config.unattended_order:
+        print(f"=== {name} ===", flush=True)
+        try:
+            if name in servers:
+                command, ready_url = servers[name]
+                check_is_down([ready_url])
+                with background_server(name, command, ready_url):
+                    command_run(session, name)
+                    if name == session.config.cache_scenario.configuration:
+                        command_cache(session)
+            else:
+                command_run(session, name)
+        except Exception as exc:  # Whatever went wrong here, the other engines can still be measured.
+            problems.append(f"{name}: {type(exc).__name__}: {exc}")
+            print(f"{name} stopped: {exc}", flush=True)
+    command_status(session)
+    if problems:
+        raise BenchmarkError("Not everything was measured:\n" + "\n".join(problems))
+
+
 def command_status(session: Session) -> None:
     """Prints how many runs of each configuration are finished."""
     for name, configuration in session.config.configurations.items():
@@ -722,7 +846,7 @@ def command_store(session: Session) -> None:
 def main() -> int:
     """Reads the command line and runs one command."""
     parser = argparse.ArgumentParser(description="Open-loop benchmark of all engines.")
-    parser.add_argument("command", choices=["run", "cache", "status", "store"])
+    parser.add_argument("command", choices=["run", "all", "cache", "status", "store"])
     parser.add_argument("configuration", nargs="?", help="For run: a name from config/benchmark.yaml.")
     parser.add_argument("--results-dir", type=Path, default=REPO_ROOT / "bench_results")
     parser.add_argument("--local-client", help="Use this installed vllm program, not the container.")
@@ -748,6 +872,8 @@ def main() -> int:
     try:
         if args.command == "run":
             command_run(session, args.configuration)
+        elif args.command == "all":
+            command_all(session)
         elif args.command == "cache":
             command_cache(session)
         elif args.command == "status":

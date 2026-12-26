@@ -2,10 +2,13 @@
 # All engine URLs route to the host machine via host.docker.internal.
 # custom_runtime is excluded because it requires host GPU PyTorch runtime and is not supported in the CPU container.
 
+# vLLM uses port 8011 here, because another project on the same computer may use 8001. The gateway
+# would then send its requests to that project. The port is also in config/benchmark.yaml.
+
 engines:
   - id: vllm_local
     type: vllm
-    url: http://host.docker.internal:8001/v1
+    url: http://host.docker.internal:8011/v1
     tier: premium
   - id: llamacpp_local
     type: llamacpp
@@ -19,6 +22,6 @@ engines:
   # vLLM servers at a time. Start the one you want to use.
   - id: vllm_int8
     type: vllm
-    url: http://host.docker.internal:8001/v1
+    url: http://host.docker.internal:8011/v1
     tier: premium
     model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8

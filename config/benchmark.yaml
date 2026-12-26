@@ -19,9 +19,10 @@ methodology:
   # a 95th percentile of fewer values is meaningless. All rates of one engine get the same prompts.
   seconds_at_capacity: 60
   min_prompts: 30
-  # The GPU counts as idle below this load. Checked before every run, for up to 120 s.
+  # The GPU counts as idle below this load. Checked before every run, for up to
+  # 30 minutes, so that short work of another program does not end an unattended night.
   idle_gpu_percent: 5
-  idle_wait_seconds: 120
+  idle_wait_seconds: 1800
   # Knee = the last rate at which the 95th percentile of the total time is still below 2 times
   # its value at the lowest rate. Twice as slow is the point where a user clearly notices.
   knee_latency_factor: 2.0
@@ -31,6 +32,8 @@ client:
   image: landauer-bench-client:phase14
   # The image that serves the vLLM models. Dockerfile.bench-client starts from the same one.
   engine_image: "vllm/vllm-openai:latest@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
+  # Where our own vLLM server listens. deploy/gateway-config/config.yaml must have the same port.
+  engine_port: 8011
   # The Docker network of our stack. In it the gateway is reachable as http://gateway:8080.
   network: landauer_default
   # A Docker volume that keeps downloaded models and the tokenizer.
@@ -38,6 +41,9 @@ client:
   # Only used to count tokens. All tested models share this vocabulary.
   tokenizer: Qwen/Qwen2.5-1.5B-Instruct
 
+# vLLM gets 60% of the 6 GB GPU, 3.6 GB. Windows and open programs can already hold almost 2 GB, and
+# vLLM refuses to start if its share is not free.
+#
 # Every engine and quantization of the project. Each one is measured on two paths:
 #   direct_url  - straight to the engine
 #   gateway_url - through our gateway
@@ -46,32 +52,32 @@ client:
 #   server_args - if present, the runner starts this vLLM server itself and stops it afterwards.
 #   must_be_down - addresses that must not answer. The gateway would send requests there if
 #                 vLLM fails, and we would measure the wrong engine without noticing. For the vLLM
-#                 configurations, 8001 is also the port that our own server needs.
+#                 configurations, 8011 is also the port that our own server needs.
 configurations:
   vllm_awq:
     engine: vllm_local
     quantization: awq-int4
-    direct_url: http://host.docker.internal:8001
+    direct_url: http://host.docker.internal:8011
     gateway_url: http://gateway:8080
     direct_model: Qwen/Qwen2.5-1.5B-Instruct-AWQ
     capacity_prompts: 198
-    must_be_down: ["http://127.0.0.1:8001", "http://127.0.0.1:11434"]
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
     server_args:
       ["--model", "Qwen/Qwen2.5-1.5B-Instruct-AWQ", "--revision", "3ecffa0ceb27851800f45519bab9c457a04405e1",
-       "--quantization", "awq", "--gpu-memory-utilization", "0.70", "--max-model-len", "2048",
+       "--quantization", "awq", "--gpu-memory-utilization", "0.60", "--max-model-len", "2048",
        "--no-enable-prefix-caching"]
 
   vllm_int8:
     engine: vllm_int8
     quantization: w8a8-int8
-    direct_url: http://host.docker.internal:8001
+    direct_url: http://host.docker.internal:8011
     gateway_url: http://gateway:8080
     direct_model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8
     capacity_prompts: 198
-    must_be_down: ["http://127.0.0.1:8001", "http://127.0.0.1:11434"]
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
     server_args:
       ["--model", "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8", "--revision", "980229dd1b72da88536f850553a1cb9187fabc83",
-       "--gpu-memory-utilization", "0.70", "--max-model-len", "2048", "--no-enable-prefix-caching"]
+       "--gpu-memory-utilization", "0.60", "--max-model-len", "2048", "--no-enable-prefix-caching"]
 
   ollama_q4:
     engine: llamacpp_local
@@ -80,7 +86,7 @@ configurations:
     gateway_url: http://gateway:8080
     direct_model: qwen2.5:1.5b
     capacity_prompts: 30
-    must_be_down: ["http://127.0.0.1:8001"]
+    must_be_down: ["http://127.0.0.1:8011"]
 
   # Our own runtime lives inside the gateway process. scripts/serve_custom_runtime.py starts a
   # gateway (8090) and a bare endpoint (8091) that share this one engine.
@@ -91,7 +97,7 @@ configurations:
     gateway_url: http://host.docker.internal:8090
     direct_model: custom_runtime
     capacity_prompts: 30
-    must_be_down: ["http://127.0.0.1:8001", "http://127.0.0.1:11434"]
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
 
   colab_fp16:
     engine: colab_cloud
@@ -105,3 +111,6 @@ configurations:
 cache_scenario:
   configuration: ollama_q4
   capacity_fraction: 0.5
+
+# The order of the command "all". Ollama comes first, because its model is already on the computer.
+unattended_order: [ollama_q4, vllm_awq, vllm_int8, custom_4bit]

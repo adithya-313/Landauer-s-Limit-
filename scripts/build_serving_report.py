@@ -161,6 +161,21 @@ def table(headings: list[str], rows: list[list[str]]) -> list[str]:
     ]
 
 
+def background_text(runs: list[Run]) -> str:
+    """Says whether containers of other projects ran at the same time, and how busy they were."""
+    known = [run.manifest["open_loop"]["other_containers"] for run in runs]
+    loads = [entry["cpu_percent"] for entry in known if entry is not None and entry["containers"] > 0]
+    if len(known) > sum(entry is not None for entry in known):
+        return "- Other containers on the computer: not recorded for every run."
+    if not loads:
+        return "- No containers of other projects were running."
+    return (
+        f"- **Containers of other projects were running** during {len(loads)} of {len(runs)} runs. Just "
+        f"before a run they used {number(sum(loads) / len(loads))}% of one processor core on average "
+        f"and {number(max(loads))}% at most. The numbers may be a little worse than on a quiet computer."
+    )
+
+
 def knee_text(points: dict[float, Optional[Point]], factor: float) -> str:
     """Describes the knee of one curve, or says why there is none."""
     p95_by_rate: dict[float, float] = {}
@@ -335,6 +350,7 @@ def build(
         "",
         f"- GPU: {runs[0].manifest['gpu_name'] or 'none'}. Measured {days[0]} to {days[-1]}, "
         f"code {', '.join(commits)}.",
+        background_text(runs),
         f"- Tool: `vllm bench serve`, Poisson arrivals, {len(method.seeds)} repetitions with the "
         f"seeds {', '.join(map(str, method.seeds))}, {method.warmup_requests} warm-up requests "
         f"thrown away, at most {method.output_tokens} tokens per answer.",

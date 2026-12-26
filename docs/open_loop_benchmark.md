@@ -52,7 +52,18 @@ python scripts/run_open_loop_bench.py store
 python scripts/build_serving_report.py
 ```
 
+Or let one command do all of it, for example over night. It starts and stops Ollama, vLLM and our
+runtime itself, so all of them must be closed before. A problem with one engine does not stop the
+others, and calling it again continues where it was:
+
+```bash
+python scripts/run_open_loop_bench.py all
+```
+
 ## Good to know
+
+- **Other programs.** Containers of other projects may keep running. Every manifest stores how busy
+  they were, and the report shows it.
 
 - **Two paths.** Every rate is measured straight to the engine and through the gateway, with the same
   prompts at the same moments. The difference is what the gateway costs.

@@ -61,6 +61,7 @@ class Client(StrictModel):
 
     image: str
     engine_image: str
+    engine_port: int = Field(..., gt=0, lt=65536)
     network: str
     model_volume: str
     tokenizer: str
@@ -105,6 +106,7 @@ class BenchmarkConfig(StrictModel):
     client: Client
     configurations: dict[str, Configuration]
     cache_scenario: CacheScenario
+    unattended_order: list[str]
 
 
 def load_benchmark_config(path: Path = DEFAULT_BENCHMARK_PATH) -> BenchmarkConfig:
@@ -116,6 +118,9 @@ def load_benchmark_config(path: Path = DEFAULT_BENCHMARK_PATH) -> BenchmarkConfi
     chosen = config.configurations.get(config.cache_scenario.configuration)
     if chosen is None or chosen.not_run is not None:
         raise ValueError(f"Benchmark file '{path}': cache_scenario needs a configuration that is run")
+    for name in config.unattended_order:
+        if name not in config.configurations or config.configurations[name].not_run is not None:
+            raise ValueError(f"Benchmark file '{path}': '{name}' in unattended_order cannot be run")
     return config
 
 
