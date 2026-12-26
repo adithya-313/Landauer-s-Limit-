@@ -20,6 +20,7 @@ from slo import load_slo
 
 ENGINE_MODEL_IDS: Dict[str, str] = {
     "vllm_local": "Qwen/Qwen2.5-1.5B-Instruct-AWQ",
+    "vllm_int8": "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8",
     "llamacpp_local": "ollama/qwen2.5:1.5b",
     "colab_cloud": "Qwen/Qwen2.5-1.5B-Instruct",
     "custom_runtime": "custom_runtime",

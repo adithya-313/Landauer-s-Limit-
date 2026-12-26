@@ -22,12 +22,16 @@ class EngineSpec(BaseModel):
     - type: Engine adapter type (vllm, llamacpp, colab, custom_runtime).
     - url: Optional network URL; required for network engines, forbidden for custom_runtime.
     - tier: Human-readable metadata tier label (e.g. premium, free, experimental).
+    - model: Optional name of the model that the engine's server was started with. Without it the
+      adapter uses its built-in name. Needed for a second vLLM engine with other weights, because
+      vLLM answers 404 to any other model name. Forbidden for custom_runtime, which has one model.
     """
 
     id: str = Field(..., pattern=r"^[a-z0-9_]{1,64}$")
     type: Literal["vllm", "llamacpp", "colab", "custom_runtime"]
     url: Optional[str] = None
     tier: str
+    model: Optional[str] = Field(default=None, min_length=1)
 
     @field_validator("tier")
     @classmethod
@@ -58,6 +62,10 @@ class EngineSpec(BaseModel):
             if self.url is not None:
                 raise ValueError(
                     f"url must be None/absent for engine type 'custom_runtime', got '{self.url}'"
+                )
+            if self.model is not None:
+                raise ValueError(
+                    f"model must be None/absent for engine type 'custom_runtime', got '{self.model}'"
                 )
         return self
 
@@ -209,26 +217,29 @@ def build_adapter(spec: EngineSpec) -> Any:
     Errors:
     - Raises ValueError if the engine type is unknown or invalid.
     """
+    # An adapter's own default model name only applies if the setting is not passed at all.
+    model_setting = {} if spec.model is None else {"model_name": spec.model}
+
     if spec.type == "vllm":
         from adapters.vllm_adapter import VLLMAdapter
 
         if not spec.url:
             raise ValueError(f"vllm engine '{spec.id}' requires a valid url")
-        return VLLMAdapter(base_url=spec.url)
+        return VLLMAdapter(base_url=spec.url, **model_setting)
 
     if spec.type == "llamacpp":
         from adapters.llamacpp_adapter import LlamaCppAdapter
 
         if not spec.url:
             raise ValueError(f"llamacpp engine '{spec.id}' requires a valid url")
-        return LlamaCppAdapter(base_url=spec.url)
+        return LlamaCppAdapter(base_url=spec.url, **model_setting)
 
     if spec.type == "colab":
         from adapters.colab_adapter import ColabAdapter
 
         if not spec.url:
             raise ValueError(f"colab engine '{spec.id}' requires a valid url")
-        return ColabAdapter(tunnel_url=spec.url)
+        return ColabAdapter(tunnel_url=spec.url, **model_setting)
 
     if spec.type == "custom_runtime":
         from adapters.custom_runtime_adapter import CustomRuntimeAdapter

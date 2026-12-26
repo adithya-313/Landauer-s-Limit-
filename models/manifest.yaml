@@ -52,6 +52,17 @@ models:
       tokenizer_config.json: "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583"
       vocab.json: "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
 
+  neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8:
+    id: "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8"
+    source: "huggingface"
+    repo: "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8"
+    revision: "980229dd1b72da88536f850553a1cb9187fabc83"
+    quantization: "w8a8-int8"
+    verified: false
+    note: "Qwen2, not Qwen2.5 (see quantization_matrix.md). Weights hash from the Hugging Face API; the small files are pinned by the revision."
+    files:
+      model.safetensors: "d1edd5d476b1f75aca50bf8b824fe0b9215f9d545142a42d19beeaed5152f3fb"
+
   ollama/qwen2.5:1.5b:
     id: "ollama/qwen2.5:1.5b"
     source: "ollama"

@@ -203,11 +203,11 @@ def test_save_leaves_no_temp_file_behind(tmp_path: Path) -> None:
 
 
 def test_committed_config_yaml_loads() -> None:
-    """Verifies that the repo root config.yaml loads cleanly with the expected 4 engine ids."""
+    """Verifies that the repo root config.yaml loads cleanly with the expected 5 engine ids."""
     config_path = default_config_path()
     specs = load_engine_specs(config_path)
 
-    expected_ids = ["vllm_local", "llamacpp_local", "colab_cloud", "custom_runtime"]
+    expected_ids = ["vllm_local", "llamacpp_local", "colab_cloud", "custom_runtime", "vllm_int8"]
     actual_ids = [spec.id for spec in specs]
 
     assert actual_ids == expected_ids

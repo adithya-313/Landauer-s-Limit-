@@ -221,6 +221,7 @@ def test_real_manifest_passes_schema_validation():
     assert manifest["schema_version"] == 1
     models = manifest["models"]
     expected_ids = [
+        "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8",
         "Qwen/Qwen2.5-1.5B-Instruct",
         "custom_runtime",
         "Qwen/Qwen2.5-1.5B-Instruct-AWQ",
@@ -228,7 +229,7 @@ def test_real_manifest_passes_schema_validation():
         "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
         "sentence-transformers/all-MiniLM-L6-v2",
     ]
-    assert len(models) == 6
+    assert len(models) == 7
     for mid in expected_ids:
         assert mid in models
         entry = models[mid]

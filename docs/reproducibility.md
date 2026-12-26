@@ -154,6 +154,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `Qwen/Qwen2.5-1.5B-Instruct` | `huggingface` | `fp16` | Yes | Source fp16 weights and tokenizer from Hugging Face Hub |
 | `Qwen/Qwen2.5-1.5B-Instruct-AWQ` | `huggingface` | `awq-int4` | No | The hashes came from the Hugging Face API, not local files, because the model only ran inside Docker. |
 | `custom_runtime` | `huggingface` | `bnb-4bit-on-load` | Yes | The 4-bit weights are produced in memory so the source files are what get checksummed. |
+| `neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8` | `huggingface` | `w8a8-int8` | No | Qwen2, not Qwen2.5 (see quantization_matrix.md). Weights hash from the Hugging Face API; the small files are pinned by the revision. |
 | `ollama/qwen2.5:1.5b` | `ollama` | `Q4_K_M` | Yes | Ollama pulled image manifest and layer blobs from registry.ollama.ai |
 | `sentence-transformers/all-MiniLM-L6-v2` | `local_export` | `fp32` | Yes | The exported .onnx is verified against its sidecar. |
 

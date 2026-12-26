@@ -14,3 +14,10 @@ engines:
   - id: custom_runtime
     type: custom_runtime
     tier: experimental
+  # The INT8 weights. Same address as vllm_local, because the 6 GB GPU can only hold one of the two
+  # vLLM servers at a time. Start the one you want to use.
+  - id: vllm_int8
+    type: vllm
+    url: http://127.0.0.1:8001/v1
+    tier: premium
+    model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8

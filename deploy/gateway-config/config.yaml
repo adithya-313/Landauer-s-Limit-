@@ -15,3 +15,10 @@ engines:
     type: colab
     url: http://host.docker.internal:8888/v1
     tier: best_effort
+  # The INT8 weights. Same address as vllm_local, because the 6 GB GPU can only hold one of the two
+  # vLLM servers at a time. Start the one you want to use.
+  - id: vllm_int8
+    type: vllm
+    url: http://host.docker.internal:8001/v1
+    tier: premium
+    model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8
