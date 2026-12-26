@@ -33,7 +33,13 @@ TYPECHECK_MODULES := \
 	scripts/measure_tracing_overhead.py \
 	slo.py \
 	scripts/add_benchmark_tenants.py \
-	scripts/build_bench_dataset.py
+	scripts/build_bench_dataset.py \
+	bench_config.py \
+	open_loop_results.py \
+	open_loop_store.py \
+	scripts/run_open_loop_bench.py \
+	scripts/serve_custom_runtime.py \
+	scripts/build_serving_report.py
 
 # CI test files executed in headless, CPU-only environments
 CI_TEST_FILES := \
@@ -67,7 +73,9 @@ CI_TEST_FILES := \
 	tests/test_tracing_overhead.py \
 	tests/test_slo.py \
 	tests/test_phase14_gateway.py \
-	tests/test_phase14_setup.py
+	tests/test_phase14_setup.py \
+	tests/test_open_loop_results.py \
+	tests/test_open_loop_bench.py
 
 # GPU and live-server test files executed locally on GPU-enabled infrastructure
 GPU_TEST_FILES := \

@@ -30,12 +30,12 @@ import json
 import logging
 import os
 import time
-from typing import Any, AsyncIterator, List, Literal, Optional
+from typing import Annotated, Any, AsyncIterator, List, Literal, Optional
 import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 # The CPU Guardrail (Phase 3) — ONNX + FAISS prompt-injection detector.
 import guardrail as _guardrail_module
@@ -48,6 +48,7 @@ from tenant_cache import TenantSemanticCache
 _tenant_cache = TenantSemanticCache(_cache_instance)
 
 # The Multi-Engine Router (Phase 5) — dispatches to vLLM, llama.cpp, Colab, etc.
+from adapters.base import join_text_parts
 from adapters.router import EngineRouter
 from engine_config import default_config_path, load_engine_specs
 from request_queue import RequestQueue
@@ -168,7 +169,8 @@ class Message(BaseModel):
         The text of this turn.
     """
     role: Literal["user", "assistant", "system"]
-    content: str
+    # Clients may also send a list of text parts. It is joined before the check for a string.
+    content: Annotated[str, BeforeValidator(join_text_parts)]
 
 
 class ChatCompletionRequest(BaseModel):

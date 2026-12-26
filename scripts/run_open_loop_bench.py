@@ -1,0 +1,740 @@
+"""
+scripts/run_open_loop_bench.py
+==============================
+Runs the open-loop benchmark: requests arrive at a fixed average rate, at random moments, whether
+or not earlier ones are finished. The requests are sent by `vllm bench serve`, a standard tool.
+
+What `run <configuration>` does:
+1. Checks that only the wanted engine is running, that its model files are the registered ones and
+   that all code is committed.
+2. Measures the capacity once and writes plan.json with the rates to test.
+3. For every repetition and rate: one run straight to the engine and one through the gateway.
+4. Saves each run in its own folder under bench_results/:
+     requests.jsonl    one line per request, the raw data for every number
+     power_draw.log    GPU power, one reading per second
+     result.json       the summary of this run
+     manifest.json     code version, settings, GPU and file hashes. Written last.
+
+It can be stopped at any time. Started again, it skips every run that has a manifest.
+
+Usage:
+    python scripts/run_open_loop_bench.py run vllm_awq
+    python scripts/run_open_loop_bench.py cache          the scenario that measures the cache
+    python scripts/run_open_loop_bench.py status         what is done and what is left
+    python scripts/run_open_loop_bench.py store          copy finished runs into Postgres
+
+Settings: config/benchmark.yaml (method) and config/slo.yaml (latency limits).
+Next file to read: open_loop_results.py, which calculates the numbers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Optional
+from urllib.parse import quote
+import uuid
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from bench_config import (  # noqa: E402  (the import needs the line above)
+    CACHE_PROMPT_FILE,
+    DEFAULT_BENCHMARK_PATH,
+    PROMPT_FILE,
+    BenchmarkConfig,
+    Configuration,
+    Plan,
+    cache_run_folder,
+    is_finished,
+    load_benchmark_config,
+    load_plan,
+    make_plan,
+    plan_file,
+    read_env_keys,
+    read_prompt_ids,
+    run_folder,
+)
+import model_manifest  # noqa: E402
+from open_loop_results import read_tool_result, summarize_run  # noqa: E402
+from pricing import POWER_LOG_HEADER, POWER_LOG_NOT_MEASURED, read_power_samples  # noqa: E402
+import run_with_manifest as manifests  # noqa: E402
+from slo import SloConfig, load_slo  # noqa: E402
+
+# Lines that `vllm bench serve` 0.28.0 prints right before the first measured request and right
+# after the last answer. Power is recorded between them, so warm-up and start-up do not count.
+# If a new tool version changes these texts, no power is recorded and the run stops with an error.
+TOOL_STARTS_LINE = "Starting main benchmark run"
+TOOL_ENDS_LINE = "Serving Benchmark Result"
+
+# Prints the GPU power once per second until it is stopped.
+POWER_COMMAND = ["nvidia-smi", "--query-gpu=power.draw", "--format=csv", "-l", "1"]
+
+ENGINE_CONTAINER = "landauer_bench_engine"
+ENGINE_URL = "http://127.0.0.1:8001/v1/models"
+# The first start downloads the model, 1 to 2 GB, possibly over a phone hotspot.
+ENGINE_START_SECONDS = 1800
+
+
+class BenchmarkError(RuntimeError):
+    """A problem that makes a result wrong or impossible. The message says what to do."""
+
+
+@dataclass
+class Session:
+    """Everything that stays the same during one call of this program."""
+
+    config: BenchmarkConfig
+    slo: SloConfig
+    results_dir: Path
+    env: dict[str, str]
+    # Path of an installed `vllm` program to use instead of the container.
+    local_client: Optional[str] = None
+    # Try the program without a GPU and real models. Its results are marked and never published.
+    rehearsal: bool = False
+
+
+@dataclass
+class RunSpec:
+    """One run: what to send where, and how to name it in the results."""
+
+    folder: Path
+    scenario: str  # "engine", "cache_off" or "cache_on"
+    configuration_name: str
+    configuration: Configuration
+    path: str  # "direct" or "gateway"
+    rate: float  # requests per second. Infinity means all at once.
+    repetition: int
+    seed: int
+    prompt_file: Path
+    prompt_count: int
+    api_key: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Checks before a measurement
+# ---------------------------------------------------------------------------
+
+def check_is_down(urls: list[str]) -> None:
+    """Raises BenchmarkError if any address answers (see must_be_down in config/benchmark.yaml)."""
+    for url in urls:
+        try:
+            httpx.get(url, timeout=3.0)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            continue  # Nothing listens there, as wanted.
+        except httpx.HTTPError:
+            pass  # Something accepted the connection but did not answer well. It is running.
+        raise BenchmarkError(f"Something is running at {url}. Stop it, then start this again.")
+
+
+def read_gpu_load() -> float:
+    """Returns the current GPU load in percent. Raises BenchmarkError if it cannot be read."""
+    command = ["nvidia-smi", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
+    try:
+        output = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+        return float(output.strip().splitlines()[0])
+    except (OSError, subprocess.CalledProcessError, ValueError, IndexError) as exc:
+        raise BenchmarkError(f"Cannot read the GPU load with nvidia-smi: {exc}") from exc
+
+
+def wait_for_idle_gpu(session: Session) -> None:
+    """
+    Waits until the GPU load was low for 3 readings in a row, one second apart.
+
+    A single low reading is not enough: a game or the previous run can pause for a moment.
+    Raises BenchmarkError if this does not happen in time.
+    """
+    if session.rehearsal:
+        return
+    method = session.config.methodology
+    deadline = time.monotonic() + method.idle_wait_seconds
+    calm_readings = 0
+    while calm_readings < 3:
+        load = read_gpu_load()
+        calm_readings = calm_readings + 1 if load <= method.idle_gpu_percent else 0
+        if time.monotonic() > deadline:
+            raise BenchmarkError(
+                f"The GPU is still busy ({load:.0f}%). Close games, browsers with video and other "
+                "AI programs, then start this again."
+            )
+        time.sleep(1.0)
+
+
+def check_code_is_committed(session: Session) -> None:
+    """The manifest names a commit. With uncommitted changes that commit is not what really ran."""
+    _, has_changes = manifests.get_git_info()
+    if has_changes and not session.rehearsal:
+        raise BenchmarkError("There are uncommitted changes. Commit them first (git status).")
+
+
+# ---------------------------------------------------------------------------
+# The containers that this program starts itself
+# ---------------------------------------------------------------------------
+
+def build_client_image(session: Session) -> None:
+    """
+    Builds the image of the load generator. After the first time this takes about a second.
+
+    The Dockerfile is passed through stdin ("-"), so Docker does not copy the whole project first.
+    """
+    if session.local_client is not None:
+        return
+    done = subprocess.run(
+        ["docker", "build", "-t", session.config.client.image, "-"],
+        input=Path("Dockerfile.bench-client").read_text(encoding="utf-8"),
+        capture_output=True, text=True, encoding="utf-8",
+    )
+    if done.returncode != 0:
+        raise BenchmarkError(f"Could not build the client image:\n{done.stderr[-2000:]}")
+
+
+def start_engine(session: Session, configuration: Configuration) -> None:
+    """
+    Starts the vLLM container, waits until it answers and checks its model files.
+
+    Raises BenchmarkError with the last lines of its log if it stops or does not get ready.
+    """
+    client = session.config.client
+    stop_engine()
+    command = [
+        "docker", "run", "-d", "--name", ENGINE_CONTAINER, "--gpus", "all", "-p", "8001:8000",
+        "-e", "VLLM_WSL2_ENABLE_PIN_MEMORY=1",
+        "-v", f"{client.model_volume}:/root/.cache/huggingface",
+        client.engine_image, *configuration.server_args,
+    ]
+    subprocess.run(command, check=True, capture_output=True, text=True)
+    print("Starting vLLM. The first time it downloads the model.", flush=True)
+
+    deadline = time.monotonic() + ENGINE_START_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            if httpx.get(ENGINE_URL, timeout=3.0).status_code == 200:
+                verify_container_files(configuration.direct_model)
+                return
+        except httpx.HTTPError:
+            pass  # Not ready yet.
+        state = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", ENGINE_CONTAINER],
+            capture_output=True, text=True,
+        )
+        if state.stdout.strip() != "true":
+            break
+        time.sleep(3.0)
+    log = subprocess.run(
+        ["docker", "logs", "--tail", "30", ENGINE_CONTAINER], capture_output=True, text=True
+    )
+    raise BenchmarkError(f"vLLM did not start. End of its log:\n{log.stdout}{log.stderr}")
+
+
+def stop_engine() -> None:
+    """Removes our vLLM container. Does nothing if there is none."""
+    subprocess.run(["docker", "rm", "-f", ENGINE_CONTAINER], capture_output=True)
+
+
+def verify_container_files(model_id: str) -> None:
+    """
+    Compares the model files that vLLM loaded with the SHA-256 hashes in models/manifest.yaml.
+
+    The files live in a Docker volume, so the hashes are calculated inside the container.
+    """
+    entry = model_manifest.load_manifest("models/manifest.yaml")["models"][model_id]
+    snapshot = (
+        f"/root/.cache/huggingface/hub/models--{entry['repo'].replace('/', '--')}"
+        f"/snapshots/{entry['revision']}"
+    )
+    for name, expected_hash in entry["files"].items():
+        command = ["docker", "exec", ENGINE_CONTAINER, "sha256sum", f"{snapshot}/{name}"]
+        done = subprocess.run(command, capture_output=True, text=True)
+        actual_hash = done.stdout.split(" ")[0]
+        if actual_hash != expected_hash:
+            raise BenchmarkError(
+                f"{model_id}: '{name}' is not the registered file. "
+                f"Expected {expected_hash}, got '{actual_hash}' {done.stderr.strip()}"
+            )
+
+
+# ---------------------------------------------------------------------------
+# One run of the benchmark tool
+# ---------------------------------------------------------------------------
+
+def tool_arguments(session: Session, spec: RunSpec, run_id: str) -> list[str]:
+    """
+    Returns the arguments for `vllm bench serve`, without the input and output paths.
+
+    Three of them are easy to get wrong:
+    - --skip-chat-template: the engine adds the chat format itself. Without this option the tool
+      adds it as well, and every prompt would contain it twice.
+    - --disable-shuffle: keeps the file order, which is how results find their prompt ID.
+    - tpot: the tool's name for the average time per token, our ITL.
+    """
+    method = session.config.methodology
+    limits = session.slo.tiers["premium"]
+    uses_gateway = spec.path == "gateway"
+    configuration = spec.configuration
+    return [
+        "bench", "serve", "--backend", "openai-chat",
+        "--base-url", configuration.gateway_url if uses_gateway else configuration.direct_url,
+        "--endpoint", "/v1/chat/completions",
+        "--model", session.config.client.tokenizer,
+        # The gateway reads the engine ID from the model name (choose_engine in gateway.py).
+        "--served-model-name", configuration.engine if uses_gateway else configuration.direct_model,
+        "--header", f"X-Run-Id={run_id}",
+        "--dataset-name", "custom", "--skip-chat-template", "--disable-shuffle",
+        "--num-prompts", str(spec.prompt_count),
+        "--custom-output-len", str(method.output_tokens),
+        "--temperature", "0",
+        "--request-rate", str(spec.rate), "--burstiness", "1.0", "--seed", str(spec.seed),
+        "--num-warmups", str(method.warmup_requests),
+        "--goodput", f"ttft:{limits.ttft_ms:g}", f"tpot:{limits.itl_ms:g}",
+        "--ready-check-timeout-sec", "120", "--disable-tqdm",
+        "--save-result", "--save-detailed", "--result-filename", "raw.json",
+    ]
+
+
+def client_command(session: Session, spec: RunSpec, run_id: str, output_dir: Path) -> list[str]:
+    """
+    Returns the full command that runs the tool, in its container or with an installed `vllm`.
+
+    The API key is passed as an environment variable. In the command itself, every program on this
+    computer could read it from the process list.
+    """
+    arguments = tool_arguments(session, spec, run_id)
+    if session.local_client is not None:
+        paths = ["--dataset-path", str(spec.prompt_file), "--result-dir", str(output_dir)]
+        return [session.local_client, *arguments, *paths]
+    client = session.config.client
+    return [
+        "docker", "run", "--rm", "--network", client.network,
+        "--add-host", "host.docker.internal:host-gateway",
+        "-e", "OPENAI_API_KEY", "-e", "PYTHONUNBUFFERED=1",
+        "-v", f"{client.model_volume}:/root/.cache/huggingface",
+        "-v", f"{spec.prompt_file.parent.resolve()}:/prompts:ro",
+        "-v", f"{output_dir.resolve()}:/output",
+        "--entrypoint", "vllm", client.image, *arguments,
+        "--dataset-path", f"/prompts/{spec.prompt_file.name}", "--result-dir", "/output",
+    ]
+
+
+class PowerLog:
+    """Records the GPU power once per second into a file, in the format pricing.py can read."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._process: Optional[subprocess.Popen[bytes]] = None
+
+    def start(self) -> None:
+        """Starts nvidia-smi in the background, or notes in the file that there is none."""
+        with self.path.open("wb") as log_file:
+            try:
+                self._process = subprocess.Popen(
+                    POWER_COMMAND, stdout=log_file, stderr=subprocess.DEVNULL
+                )
+            except FileNotFoundError:
+                log_file.write(f"{POWER_LOG_HEADER}\n{POWER_LOG_NOT_MEASURED}\n".encode())
+
+    def stop(self) -> None:
+        """Stops nvidia-smi and removes a half-written last line. Does nothing if not running."""
+        if self._process is None:
+            return
+        self._process.terminate()
+        self._process.wait(timeout=10)
+        self._process = None
+        content = self.path.read_bytes()
+        self.path.write_bytes(content[: content.rfind(b"\n") + 1])
+
+
+def run_tool(session: Session, spec: RunSpec, run_id: str, power_log: PowerLog) -> dict[str, Any]:
+    """
+    Runs the tool once and returns its raw result.
+
+    It reads what the tool prints while it runs, to start and stop the power log at the right
+    moments. Raises BenchmarkError with the last lines if the tool fails.
+    """
+    environment = dict(os.environ)
+    environment["PYTHONUNBUFFERED"] = "1"
+    # Always set, so that a key for a real service on this computer is never sent to an engine.
+    environment["OPENAI_API_KEY"] = spec.api_key
+
+    with tempfile.TemporaryDirectory(dir=spec.folder, ignore_cleanup_errors=True) as output_dir:
+        command = client_command(session, spec, run_id, Path(output_dir))
+        last_lines: deque[str] = deque(maxlen=25)
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        assert process.stdout is not None
+        try:
+            for line in process.stdout:
+                last_lines.append(line)
+                if TOOL_STARTS_LINE in line:
+                    power_log.start()
+                elif TOOL_ENDS_LINE in line:
+                    power_log.stop()
+            exit_code = process.wait()
+        finally:
+            power_log.stop()
+            if process.poll() is None:
+                process.kill()
+        result_file = Path(output_dir) / "raw.json"
+        if exit_code != 0 or not result_file.is_file():
+            raise BenchmarkError(
+                f"The benchmark tool failed (exit code {exit_code}). Its last lines:\n"
+                + "".join(last_lines)
+            )
+        return json.loads(result_file.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, content: dict[str, Any]) -> None:
+    """Writes readable JSON with the same line ends on Windows and Linux, so hashes are equal."""
+    path.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+
+def write_manifest(session: Session, spec: RunSpec, run_id: str, started_at: str, duration_s: float) -> None:
+    """
+    Writes manifest.json, which marks the run as finished.
+
+    It is the manifest of run_with_manifest.py plus an "open_loop" part. "concurrency" is 0 there,
+    because in an open loop nobody limits how many requests are open at the same time.
+    """
+    git_commit, git_dirty = manifests.get_git_info()
+    gpu_name, gpu_driver, cuda_version, gpu_error = manifests.get_gpu_info()
+    outputs = {}
+    for name in ("requests.jsonl", "power_draw.log", "result.json"):
+        file = spec.folder / name
+        shown_path = file.relative_to(REPO_ROOT) if file.is_relative_to(REPO_ROOT) else file
+        outputs[shown_path.as_posix()] = model_manifest.sha256_of_file(file)
+
+    settings = [DEFAULT_BENCHMARK_PATH, spec.prompt_file]
+    manifest = manifests.build_manifest(
+        run_id=run_id, started_at=started_at, finished_at=datetime.now(timezone.utc).isoformat(),
+        engine=spec.configuration.engine, quantization=spec.configuration.quantization,
+        concurrency=0, duration_seconds=round(duration_s), injected_failure=None,
+        git_commit=git_commit, git_dirty=git_dirty, gpu_name=gpu_name, gpu_driver=gpu_driver,
+        cuda_version=cuda_version, gpu_info_error=gpu_error, output_files=outputs,
+        config_files=[
+            *manifests.DEFAULT_CONFIG_FILES,
+            *(path.relative_to(REPO_ROOT).as_posix() for path in settings),
+        ],
+    )
+    manifest["open_loop"] = {
+        "scenario": spec.scenario, "configuration": spec.configuration_name, "path": spec.path,
+        "request_rate": spec.rate, "arrivals": "poisson", "seed": spec.seed,
+        "repetition": spec.repetition, "prompts": spec.prompt_count,
+        "client": session.local_client or session.config.client.image,
+        "rehearsal": session.rehearsal,
+    }
+    write_json(spec.folder / "manifest.json", manifest)
+
+
+def measure(session: Session, spec: RunSpec) -> dict[str, Any]:
+    """Makes one complete run and saves its four files. Returns the content of result.json."""
+    wait_for_idle_gpu(session)
+    if spec.folder.exists():
+        shutil.rmtree(spec.folder)  # Leftovers of a run that was interrupted: it has no manifest.
+    spec.folder.mkdir(parents=True)
+
+    run_id = str(uuid.uuid4())
+    started_at = datetime.now(timezone.utc).isoformat()
+    power_log = PowerLog(spec.folder / "power_draw.log")
+    raw = run_tool(session, spec, run_id, power_log)
+    if not power_log.path.is_file():
+        raise BenchmarkError(f"The tool never printed '{TOOL_STARTS_LINE}'. Was it updated?")
+
+    records = read_tool_result(raw, read_prompt_ids(spec.prompt_file, spec.prompt_count))
+    lines = [json.dumps(record.to_dict(), separators=(",", ":")) for record in records]
+    (spec.folder / "requests.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    power_samples = read_power_samples(power_log.path)
+    if not power_samples and not session.rehearsal:
+        raise BenchmarkError("No GPU power was recorded, so the energy of this run is unknown.")
+    result = summarize_run(records, raw["duration"], power_samples, session.slo)
+    result.update({
+        "run_id": run_id, "scenario": spec.scenario, "configuration": spec.configuration_name,
+        "path": spec.path, "request_rate": spec.rate, "repetition": spec.repetition,
+        "seed": spec.seed, "slo_version": session.slo.version,
+        # The tool's own goodput, as a second opinion. Ours also excludes hidden engine errors.
+        "tool_goodput": raw["request_goodput"], "tool_failed": raw["failed"],
+    })
+    write_json(spec.folder / "result.json", result)
+    write_manifest(session, spec, run_id, started_at, raw["duration"])
+    return result
+
+
+# ---------------------------------------------------------------------------
+# The commands
+# ---------------------------------------------------------------------------
+
+def get_api_key(session: Session, name: str) -> str:
+    """Returns a benchmark key from .env. Raises BenchmarkError if it is missing."""
+    key = session.env.get(name, "")
+    if not key:
+        raise BenchmarkError(f"{name} is missing. Run scripts/add_benchmark_tenants.py first.")
+    return key
+
+
+def find_plan(session: Session, name: str, configuration: Configuration) -> Plan:
+    """
+    Returns the stored plan, or measures the capacity and stores a new one.
+
+    Capacity is what the engine finishes per second when all requests arrive at once, straight to
+    the engine. The rates are fixed from then on, so both paths and all repetitions use the same.
+    """
+    plan = load_plan(session.results_dir, name)
+    if plan is not None:
+        return plan
+    print(f"{name}: measuring the capacity ...", flush=True)
+    spec = RunSpec(
+        folder=session.results_dir / name / "capacity", scenario="capacity",
+        configuration_name=name, configuration=configuration, path="direct", rate=math.inf,
+        repetition=0, seed=0, prompt_file=PROMPT_FILE, prompt_count=configuration.capacity_prompts,
+    )
+    wait_for_idle_gpu(session)
+    spec.folder.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = run_tool(session, spec, "capacity", PowerLog(spec.folder / "power_draw.log"))
+    finally:
+        shutil.rmtree(spec.folder, ignore_errors=True)
+    records = read_tool_result(raw, read_prompt_ids(PROMPT_FILE, spec.prompt_count))
+    errors = [record.error for record in records if record.error is not None]
+    if errors:
+        raise BenchmarkError(f"{len(errors)} requests failed in the capacity run, first: {errors[0]}")
+
+    plan = make_plan(
+        len(records) / raw["duration"], len(read_prompt_ids(PROMPT_FILE)), session.config.methodology
+    )
+    write_json(plan_file(session.results_dir, name), plan.model_dump())
+    print(f"{name}: {plan.capacity_rps:.3g} requests/s, rates {plan.rates}, "
+          f"{plan.prompts_per_run} prompts per run", flush=True)
+    return plan
+
+
+def list_engine_runs(session: Session, name: str, plan: Plan, api_key: str) -> list[RunSpec]:
+    """
+    Returns all runs of one configuration in the order they are made.
+
+    The two paths take turns at going first, and all rates come once before any is repeated. A
+    laptop gets slower as it heats up. If one path always ran second, that would look like
+    overhead, and if one rate had all its runs at the end, that rate would look bad.
+    """
+    runs = []
+    for repetition, seed in enumerate(session.config.methodology.seeds, start=1):
+        for rate_number, rate in enumerate(plan.rates):
+            gateway_first = (repetition + rate_number) % 2 == 0
+            for path in ("gateway", "direct") if gateway_first else ("direct", "gateway"):
+                runs.append(RunSpec(
+                    folder=run_folder(session.results_dir, name, path, rate, repetition),
+                    scenario="engine", configuration_name=name,
+                    configuration=session.config.configurations[name], path=path, rate=rate,
+                    repetition=repetition, seed=seed, prompt_file=PROMPT_FILE,
+                    prompt_count=plan.prompts_per_run,
+                    api_key=api_key if path == "gateway" else "",
+                ))
+    return runs
+
+
+def print_result(position: str, spec: RunSpec, result: dict[str, Any]) -> None:
+    """Prints one line per run."""
+    def show(value: Optional[float]) -> str:
+        return "-" if value is None else f"{value:.0f} ms"
+
+    print(
+        f"[{position}] {spec.scenario} {spec.path:7} {spec.rate:g} req/s, repetition {spec.repetition}: "
+        f"goodput {result['goodput_premium']:.3g}/s, p95 first token {show(result['ttft_p95_ms'])}, "
+        f"p95 total {show(result['total_p95_ms'])}, {result['failed']} of {result['requests']} failed",
+        flush=True,
+    )
+
+
+def measure_all(session: Session, runs: list[RunSpec]) -> None:
+    """Makes every run that is not finished yet."""
+    for number, spec in enumerate(runs, start=1):
+        if not is_finished(spec.folder):
+            print_result(f"{number}/{len(runs)}", spec, measure(session, spec))
+
+
+def command_run(session: Session, name: str) -> None:
+    """Measures one configuration on both paths."""
+    configuration = session.config.configurations[name]
+    if configuration.not_run is not None:
+        raise BenchmarkError(f"{name} is not run: {configuration.not_run}")
+    api_key = get_api_key(session, "LANDAUER_BENCH_API_KEY")
+    check_code_is_committed(session)
+    starts_server = bool(configuration.server_args) and not session.rehearsal
+    if not session.rehearsal:
+        check_is_down(configuration.must_be_down)
+        if not starts_server:
+            manifests.verify_engine_model(configuration.engine)
+    build_client_image(session)
+    try:
+        if starts_server:
+            start_engine(session, configuration)
+        plan = find_plan(session, name, configuration)
+        measure_all(session, list_engine_runs(session, name, plan, api_key))
+    finally:
+        if starts_server:
+            stop_engine()
+    print(f"{name}: all runs are finished.")
+
+
+def command_cache(session: Session) -> None:
+    """
+    Measures the semantic cache: the same questions with the cache off and on.
+
+    With the cache on, the questions are first sent once without measuring, to fill the cache.
+    """
+    settings = session.config.cache_scenario
+    name = settings.configuration
+    configuration = session.config.configurations[name]
+    check_code_is_committed(session)
+    if not session.rehearsal:
+        check_is_down(configuration.must_be_down)
+    plan = load_plan(session.results_dir, name)
+    if plan is None:
+        raise BenchmarkError(f"Run '{name}' first. Its capacity decides the rate used here.")
+    rate = float(f"{plan.capacity_rps * settings.capacity_fraction:.3g}")
+    keys = {
+        "cache_off": get_api_key(session, "LANDAUER_BENCH_API_KEY"),
+        "cache_on": get_api_key(session, "LANDAUER_BENCH_CACHE_API_KEY"),
+    }
+
+    runs = []
+    for repetition, seed in enumerate(session.config.methodology.seeds, start=1):
+        for scenario, api_key in keys.items():
+            runs.append(RunSpec(
+                folder=cache_run_folder(session.results_dir, scenario, repetition),
+                scenario=scenario, configuration_name=name, configuration=configuration,
+                path="gateway", rate=rate, repetition=repetition, seed=seed,
+                prompt_file=CACHE_PROMPT_FILE,
+                prompt_count=len(read_prompt_ids(CACHE_PROMPT_FILE)), api_key=api_key,
+            ))
+    if all(is_finished(spec.folder) for spec in runs):
+        print("cache scenario: all runs are finished.")
+        return
+    build_client_image(session)
+    fill_cache(session, configuration, keys["cache_on"])
+    measure_all(session, runs)
+
+
+def fill_cache(session: Session, configuration: Configuration, api_key: str) -> None:
+    """
+    Asks each cache question until its answer comes from the cache.
+
+    The gateway stores an answer just after sending it, so a second or third request can be needed.
+    This program runs outside Docker, where the gateway has another address than for the client.
+    """
+    port = session.env.get("GATEWAY_HOST_PORT") or "8080"
+    gateway_url = configuration.gateway_url.replace("http://gateway:8080", f"http://127.0.0.1:{port}")
+    lines = CACHE_PROMPT_FILE.read_text(encoding="utf-8").splitlines()
+    questions = {json.loads(line)["prompt"] for line in lines}
+    for question in sorted(questions):
+        for _ in range(5):
+            response = httpx.post(
+                f"{gateway_url}/v1/chat/completions", timeout=300.0,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": configuration.engine, "temperature": 0,
+                    "max_tokens": session.config.methodology.output_tokens,
+                    "messages": [{"role": "user", "content": question}],
+                },
+            )
+            response.raise_for_status()
+            if response.headers.get("X-Cache") == "HIT":
+                break
+            time.sleep(1.0)
+        else:
+            raise BenchmarkError(f"The answer to '{question}' was never cached.")
+
+
+def command_status(session: Session) -> None:
+    """Prints how many runs of each configuration are finished."""
+    for name, configuration in session.config.configurations.items():
+        plan = load_plan(session.results_dir, name)
+        if configuration.not_run is not None:
+            print(f"{name}: not run")
+        elif plan is None:
+            print(f"{name}: not started")
+        else:
+            runs = list_engine_runs(session, name, plan, "")
+            finished = sum(1 for spec in runs if is_finished(spec.folder))
+            print(f"{name}: {finished} of {len(runs)} runs finished")
+    repetitions = range(1, len(session.config.methodology.seeds) + 1)
+    folders = [
+        cache_run_folder(session.results_dir, scenario, repetition)
+        for scenario in ("cache_off", "cache_on") for repetition in repetitions
+    ]
+    print(f"cache scenario: {sum(map(is_finished, folders))} of {len(folders)} runs finished")
+
+
+def command_store(session: Session) -> None:
+    """Copies all finished runs into Postgres."""
+    from open_loop_store import store_runs
+
+    dsn = session.env.get("LANDAUER_PG_DSN", "")
+    if not dsn:
+        password = session.env.get("POSTGRES_PASSWORD", "")
+        if not password:
+            raise BenchmarkError("Neither LANDAUER_PG_DSN nor POSTGRES_PASSWORD is set in .env.")
+        port = session.env.get("POSTGRES_HOST_PORT") or "5432"
+        dsn = f"postgresql://landauer:{quote(password, safe='')}@127.0.0.1:{port}/landauer"
+    folders = sorted(path.parent for path in session.results_dir.rglob("manifest.json"))
+    added = asyncio.run(store_runs(folders, dsn))
+    print(f"Stored {added} new runs, {len(folders) - added} were already there.")
+
+
+def main() -> int:
+    """Reads the command line and runs one command."""
+    parser = argparse.ArgumentParser(description="Open-loop benchmark of all engines.")
+    parser.add_argument("command", choices=["run", "cache", "status", "store"])
+    parser.add_argument("configuration", nargs="?", help="For run: a name from config/benchmark.yaml.")
+    parser.add_argument("--results-dir", type=Path, default=REPO_ROOT / "bench_results")
+    parser.add_argument("--local-client", help="Use this installed vllm program, not the container.")
+    parser.add_argument("--rehearsal", action="store_true",
+                        help="Try the program without GPU and model checks. Not for real results.")
+    parser.add_argument("--direct-url", help="Replaces direct_url from the config file.")
+    parser.add_argument("--gateway-url", help="Replaces gateway_url from the config file.")
+    args = parser.parse_args()
+
+    os.chdir(REPO_ROOT)
+    config = load_benchmark_config()
+    for configuration in config.configurations.values():
+        configuration.direct_url = args.direct_url or configuration.direct_url
+        configuration.gateway_url = args.gateway_url or configuration.gateway_url
+    if args.command == "run" and args.configuration not in config.configurations:
+        parser.error(f"run needs one of: {', '.join(config.configurations)}")
+
+    session = Session(
+        config=config, slo=load_slo(), results_dir=args.results_dir.resolve(),
+        env={**read_env_keys(REPO_ROOT / ".env"), **os.environ},
+        local_client=args.local_client, rehearsal=args.rehearsal,
+    )
+    try:
+        if args.command == "run":
+            command_run(session, args.configuration)
+        elif args.command == "cache":
+            command_cache(session)
+        elif args.command == "status":
+            command_status(session)
+        else:
+            command_store(session)
+    except BenchmarkError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

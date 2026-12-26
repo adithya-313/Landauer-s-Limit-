@@ -1,0 +1,380 @@
+"""
+Tests for the benchmark runner, the Postgres copy and the report.
+
+A small Python program plays `vllm bench serve`: it prints the same two marker lines and writes the
+same kind of result file. Everything else, from folders to manifests, is the real code.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from fastapi.testclient import TestClient
+import pytest
+
+from bench_config import cache_run_folder, load_benchmark_config, load_plan, run_folder
+import open_loop_store
+from scripts import build_serving_report as report
+from scripts import run_open_loop_bench as bench
+from scripts.serve_custom_runtime import create_direct_app
+from slo import load_slo
+
+FAKE_TOOL = """
+import json, os, sys, time
+args = sys.argv[1:]
+value = lambda name: args[args.index(name) + 1]
+count = int(value("--num-prompts"))
+print("INFO loading", flush=True)
+print("Starting main benchmark run...", flush=True)
+time.sleep(float(os.environ.get("FAKE_SECONDS", "0")))
+through_gateway = value("--served-model-name") == "llamacpp_local"
+first = 0.110 if through_gateway else 0.100
+print("===== Serving Benchmark Result =====", flush=True)
+time.sleep(float(os.environ.get("FAKE_SECONDS_AFTER", "0")))
+if os.environ.get("FAKE_FAILS"):
+    sys.exit("the engine is gone")
+json.dump({
+    "duration": count / 2, "ttfts": [first] * count, "itls": [[0.01, 0.01]] * count,
+    "output_lens": [3] * count, "start_times": list(range(count)), "errors": [""] * count,
+    "generated_texts": ["a b c"] * count, "request_goodput": 2.0, "failed": 0,
+}, open(os.path.join(value("--result-dir"), "raw.json"), "w"))
+"""
+
+# Prints a reading every 0.05 s, and one without a line end, as if it was stopped while writing.
+FAKE_POWER = (
+    "import sys, time\n"
+    "print('power.draw [W]', flush=True)\n"
+    "while True:\n"
+    "    print('50.00 W', flush=True); sys.stdout.write('5'); sys.stdout.flush(); time.sleep(0.05)\n"
+    "    sys.stdout.write('0.00 W\\n')\n"
+)
+
+
+@pytest.fixture
+def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> bench.Session:
+    """A benchmark session with the committed config, two rates, and fakes for tool and GPU."""
+    tool = tmp_path / "fake_tool.py"
+    tool.write_text(FAKE_TOOL, encoding="utf-8")
+
+    def fake_command(session: bench.Session, spec: bench.RunSpec, run_id: str, output: Path) -> list[str]:
+        arguments = bench.tool_arguments(session, spec, run_id)
+        return [sys.executable, str(tool), *arguments, "--result-dir", str(output)]
+
+    monkeypatch.setattr(bench, "client_command", fake_command)
+    monkeypatch.setattr(bench, "POWER_COMMAND", [sys.executable, "-c", FAKE_POWER])
+    config = load_benchmark_config()
+    config.methodology.capacity_fractions = [0.5, 1.0]
+    keys = {"LANDAUER_BENCH_API_KEY": "secret-1", "LANDAUER_BENCH_CACHE_API_KEY": "secret-2"}
+    return bench.Session(
+        config=config, slo=load_slo(), results_dir=tmp_path / "results", env=keys,
+        local_client="unused", rehearsal=True,
+    )
+
+
+def test_a_sweep_can_be_stopped_and_continued(
+    session: bench.Session, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """
+    2 rates x 2 paths x 3 repetitions are 12 runs. After an interruption only the unfinished run is
+    made again. Then the real report code reads the folders.
+    """
+    bench.command_run(session, "ollama_q4")
+    plan = load_plan(session.results_dir, "ollama_q4")
+    assert plan is not None and plan.capacity_rps == 2.0 and plan.rates == [1.0, 2.0]
+    folders = [
+        run_folder(session.results_dir, "ollama_q4", path, rate, n)
+        for path in ("direct", "gateway") for rate in plan.rates for n in (1, 2, 3)
+    ]
+    before = {folder: (folder / "manifest.json").read_bytes() for folder in folders}
+    assert len({json.loads(content)["run_id"] for content in before.values()}) == 12
+
+    interrupted = folders[5]
+    (interrupted / "manifest.json").unlink()
+    (interrupted / "leftover.txt").write_text("x", encoding="utf-8")
+    bench.command_run(session, "ollama_q4")
+    after = {folder: (folder / "manifest.json").read_bytes() for folder in folders}
+    assert [folder for folder in folders if before[folder] != after[folder]] == [interrupted]
+    assert not (interrupted / "leftover.txt").exists()
+
+    with pytest.raises(report.ReportError, match="rehearsals"):
+        report.build(session.config, session.slo, session.results_dir)
+    text, summary, unexplained = report.build(
+        session.config, session.slo, session.results_dir, allow_rehearsal=True
+    )
+    assert unexplained == []
+    # The fake gateway path starts 10 ms later than the direct path.
+    assert "| ollama_q4 | 1 | 10 ± 0 | 10 ± 0 |" in text
+    assert "| vllm_awq | vllm_local | awq-int4 | not run |" in text
+    point = summary["configurations"]["ollama_q4"]["gateway"]["2"]
+    assert point["goodput_premium"] == {"mean": 2.0, "std": 0.0, "half_width": 0.0}
+    assert "secret-1" not in capsys.readouterr().out
+
+
+def _one_run(session: bench.Session) -> bench.RunSpec:
+    """The first run of the sweep, straight to the engine."""
+    plan = bench.make_plan(2.0, 198, session.config.methodology)
+    return bench.list_engine_runs(session, "ollama_q4", plan, "secret-1")[0]
+
+
+def test_power_is_only_recorded_during_the_measured_part(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fake tool measures for 0.5 s and then works 1.5 s more, which must not be recorded."""
+    monkeypatch.setenv("FAKE_SECONDS", "0.5")
+    monkeypatch.setenv("FAKE_SECONDS_AFTER", "1.5")
+    spec = _one_run(session)
+    result = bench.measure(session, spec)
+    log = (spec.folder / "power_draw.log").read_text(encoding="utf-8")
+    assert log.startswith("power.draw [W]\n") and log.endswith("\n")
+    assert 1 <= log.count("50.00 W") <= 40  # 40 readings are 1 s. The whole 2 s would give 80.
+    assert result["mean_power_w"] == 50.0
+    manifest = json.loads((spec.folder / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["open_loop"]["seed"] == 101 and manifest["open_loop"]["rehearsal"] is True
+    assert "config/slo.yaml" in manifest["config_hashes"]
+    assert "config/benchmark.yaml" in manifest["config_hashes"]
+    assert len(manifest["output_files"]) == 3
+
+
+def test_a_failed_tool_leaves_no_finished_run(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The error shows what the tool said, and the run will be made again next time."""
+    monkeypatch.setenv("FAKE_FAILS", "1")
+    spec = _one_run(session)
+    with pytest.raises(bench.BenchmarkError, match="the engine is gone"):
+        bench.measure(session, spec)
+    assert not bench.is_finished(spec.folder)
+
+
+def test_order_of_runs_is_fair(session: bench.Session) -> None:
+    """Each path goes first equally often, and repetition 1 of all rates comes before repetition 2."""
+    session.config.methodology.capacity_fractions = [0.25, 0.5, 0.75, 1.0]
+    plan = bench.make_plan(4.0, 198, session.config.methodology)
+    runs = bench.list_engine_runs(session, "ollama_q4", plan, "secret-1")
+    assert [spec.repetition for spec in runs] == [1] * 8 + [2] * 8 + [3] * 8
+    first_of_pair = [spec.path for spec in runs[::2]]
+    assert first_of_pair.count("direct") == first_of_pair.count("gateway") == 6
+    for one, other in zip(runs[::2], runs[1::2]):
+        assert (one.rate, one.seed, one.prompt_count) == (other.rate, other.seed, other.prompt_count)
+        assert {one.path, other.path} == {"direct", "gateway"}
+    # The key of the gateway is never sent to an engine.
+    assert {spec.api_key for spec in runs if spec.path == "direct"} == {""}
+
+
+def test_real_command_keeps_the_key_out_of_the_process_list(tmp_path: Path) -> None:
+    """Checks the Docker command itself, which the other tests replace."""
+    session = bench.Session(load_benchmark_config(), load_slo(), tmp_path, {})
+    plan = bench.make_plan(2.0, 198, session.config.methodology)
+    spec = next(
+        s for s in bench.list_engine_runs(session, "vllm_awq", plan, "secret-1") if s.path == "gateway"
+    )
+    command = bench.client_command(session, spec, "run-id", tmp_path)
+    assert not any("secret-1" in part for part in command)
+    assert command[command.index("--served-model-name") + 1] == "vllm_local"
+    assert command[command.index("--base-url") + 1] == "http://gateway:8080"
+    assert command[command.index("--goodput") + 1: command.index("--goodput") + 3] == ["ttft:1000", "tpot:100"]
+    assert {"--skip-chat-template", "--disable-shuffle"} <= set(command)
+
+
+def test_a_busy_gpu_stops_the_run(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three calm readings in a row are needed. One pause between two busy ones is not enough."""
+    session.rehearsal = False
+    session.config.methodology.idle_wait_seconds = 100
+    clock = iter(range(1000))
+    monkeypatch.setattr(bench.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    loads = iter([0, 90, 0, 0, 5])
+    monkeypatch.setattr(bench, "read_gpu_load", lambda: next(loads))
+    bench.wait_for_idle_gpu(session)
+    assert list(loads) == []
+    monkeypatch.setattr(bench, "read_gpu_load", lambda: 6.0)
+    with pytest.raises(bench.BenchmarkError, match="busy"):
+        bench.wait_for_idle_gpu(session)
+
+
+def test_another_running_engine_stops_the_benchmark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even an engine that answers with an error or too slowly could receive our requests."""
+    def answer(url: str, timeout: float) -> Any:
+        if "down" in url:
+            raise bench.httpx.ConnectError("refused")
+        if "slow" in url:
+            raise bench.httpx.ReadTimeout("slow")
+        return None
+
+    monkeypatch.setattr(bench.httpx, "get", answer)
+    bench.check_is_down(["http://down"])
+    for url in ("http://up", "http://slow"):
+        with pytest.raises(bench.BenchmarkError, match=url):
+            bench.check_is_down(["http://down", url])
+
+
+def test_uncommitted_code_is_refused(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The manifest would name a commit that is not the code that ran."""
+    session.rehearsal = False
+    monkeypatch.setattr(bench.manifests, "get_git_info", lambda: ("abc", True))
+    with pytest.raises(bench.BenchmarkError, match="Commit"):
+        bench.check_code_is_committed(session)
+
+
+# ---------------------------------------------------------------------------
+# Report
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def finished(session: bench.Session) -> bench.Session:
+    """A session with one finished configuration of 12 runs."""
+    bench.command_run(session, "ollama_q4")
+    return session
+
+
+def _build(session: bench.Session) -> tuple[str, dict[str, Any], list[str]]:
+    """Builds the report from rehearsal runs."""
+    return report.build(session.config, session.slo, session.results_dir, allow_rehearsal=True)
+
+
+def _change_json(path: Path, **changes: Any) -> None:
+    """Changes some values of a JSON file."""
+    content = json.loads(path.read_text(encoding="utf-8"))
+    content.update(changes)
+    path.write_text(json.dumps(content), encoding="utf-8")
+
+
+def test_report_refuses_numbers_that_do_not_follow_from_the_raw_data(finished: bench.Session) -> None:
+    """A result edited by hand must not get into the report."""
+    folder = run_folder(finished.results_dir, "ollama_q4", "direct", 1.0, 2)
+    _change_json(folder / "result.json", goodput_premium=2.5)
+    with pytest.raises(report.ReportError, match="goodput_premium is 2.5"):
+        _build(finished)
+
+
+def test_report_refuses_mixed_conditions(finished: bench.Session) -> None:
+    """All runs need the same limits, method and GPU."""
+    folder = run_folder(finished.results_dir, "ollama_q4", "direct", 1.0, 2)
+    manifest_file = folder / "manifest.json"
+    original = manifest_file.read_text(encoding="utf-8")
+    hashes = json.loads(original)["config_hashes"]
+    _change_json(manifest_file, config_hashes={**hashes, "config/slo.yaml": "other"})
+    with pytest.raises(report.ReportError, match="slo.yaml was changed"):
+        _build(finished)
+    manifest_file.write_text(original, encoding="utf-8")
+    _change_json(manifest_file, gpu_name="Another GPU")
+    with pytest.raises(report.ReportError, match="different GPUs"):
+        _build(finished)
+
+
+def test_two_of_three_repetitions_are_not_a_result(finished: bench.Session) -> None:
+    """The point is shown as "not run" and is null for programs."""
+    folder = run_folder(finished.results_dir, "ollama_q4", "gateway", 2.0, 3)
+    (folder / "manifest.json").unlink()
+    text, summary, _ = _build(finished)
+    assert "| ollama_q4 | 2 | not run | not run |" in text
+    assert summary["configurations"]["ollama_q4"]["gateway"]["2"] is None
+
+
+def test_a_gateway_faster_than_the_engine_needs_an_explanation(finished: bench.Session) -> None:
+    """Swaps both paths, so the gateway seems to save 10 ms."""
+    base = finished.results_dir / "ollama_q4"
+    (base / "direct").rename(base / "swap")
+    (base / "gateway").rename(base / "direct")
+    (base / "swap").rename(base / "gateway")
+    text, _, unexplained = _build(finished)
+    keys = ["ollama_q4 1 ttft", "ollama_q4 1 total", "ollama_q4 2 ttft", "ollama_q4 2 total"]
+    assert unexplained == keys
+    assert "NOT EXPLAINED YET" in text
+
+    lines = "".join(f'"{key}": "Paths were swapped."\n' for key in keys)
+    (finished.results_dir / "anomalies.yaml").write_text(lines, encoding="utf-8")
+    text, _, unexplained = _build(finished)
+    assert unexplained == [] and text.count("Paths were swapped.") == 4
+
+
+def test_cache_scenario_uses_its_own_tenant(
+    finished: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cache is filled with the cache tenant's key. The rate is half of the 2 requests/s."""
+    filled_with = []
+    monkeypatch.setattr(bench, "fill_cache", lambda session, configuration, key: filled_with.append(key))
+    bench.command_cache(finished)
+    assert filled_with == ["secret-2"]
+    for scenario in ("cache_off", "cache_on"):
+        assert bench.is_finished(cache_run_folder(finished.results_dir, scenario, 3))
+    assert "| cache on | 1 | 2 ± 0 |" in _build(finished)[0]
+
+
+# ---------------------------------------------------------------------------
+# Postgres copy and the bare endpoint of our own runtime
+# ---------------------------------------------------------------------------
+
+def test_store_adds_only_what_is_missing(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also covers a stop between the two writes: the manifest exists, but the result does not."""
+    spec = _one_run(session)
+    result = bench.measure(session, spec)
+    stored: dict[str, list[Any]] = {"run_manifests": [], "open_loop_results": []}
+
+    class FakeConnection:
+        async def fetchval(self, query: str, run_id: str) -> Any:
+            table = query.split("FROM ")[1].split(" ")[0]
+            return 1 if any(row[0] == run_id for row in stored[table]) else None
+
+        async def execute(self, query: str, *values: Any) -> None:
+            assert query.count("$") == len(values) == len(open_loop_store.RESULT_COLUMNS)
+            stored["open_loop_results"].append(values)
+
+        async def close(self) -> None:
+            pass
+
+    async def fake_connect(dsn: str) -> FakeConnection:
+        return FakeConnection()
+
+    async def fake_store_manifest(manifest: dict[str, Any], sha: str, dsn: str) -> None:
+        stored["run_manifests"].append((manifest["run_id"], sha))
+
+    monkeypatch.setattr(open_loop_store.asyncpg, "connect", fake_connect)
+    monkeypatch.setattr(open_loop_store, "store_manifest", fake_store_manifest)
+
+    assert asyncio.run(open_loop_store.store_runs([spec.folder], "dsn")) == 1
+    assert asyncio.run(open_loop_store.store_runs([spec.folder], "dsn")) == 0
+    stored["open_loop_results"].clear()
+    assert asyncio.run(open_loop_store.store_runs([spec.folder], "dsn")) == 1
+    assert len(stored["run_manifests"]) == 1
+    row = dict(zip(open_loop_store.RESULT_COLUMNS, stored["open_loop_results"][0]))
+    assert row["run_id"] == result["run_id"] and row["goodput_premium"] == 2.0
+
+
+def test_every_table_column_is_stored() -> None:
+    """The migration and the INSERT list the columns separately and must match."""
+    migration = Path("migrations/versions/0006_add_open_loop_results_table.py").read_text(encoding="utf-8")
+    for column in open_loop_store.RESULT_COLUMNS:
+        assert f'sa.Column("{column}"' in migration
+    assert migration.count("sa.Column(") == len(open_loop_store.RESULT_COLUMNS)
+
+
+def test_bare_endpoint_speaks_the_format_of_the_tool() -> None:
+    """One event per piece, then the token count, then the end mark. The limit is passed on."""
+    calls: list[dict[str, Any]] = []
+
+    class FakeAdapter:
+        async def generate(self, prompt: str, **settings: Any) -> Any:
+            calls.append({"prompt": prompt, **settings})
+            for piece in ("Hel", "lo"):
+                yield piece
+
+    client = TestClient(create_direct_app(FakeAdapter()))
+    message = {"role": "user", "content": [{"type": "text", "text": "Hi"}]}
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "x", "messages": [message], "max_completion_tokens": 5, "temperature": 0},
+    )
+    events = [part.removeprefix("data: ") for part in response.text.strip().split("\n\n")]
+    assert events[-1] == "[DONE]"
+    texts = [json.loads(event)["choices"][0]["delta"]["content"] for event in events[:2]]
+    assert texts == ["Hel", "lo"]
+    assert json.loads(events[2])["usage"] == {"completion_tokens": 2}
+    assert calls[0]["prompt"] == "Hi" and calls[0]["max_tokens"] == 5
+    assert calls[0]["messages"] == [{"role": "user", "content": "Hi"}]

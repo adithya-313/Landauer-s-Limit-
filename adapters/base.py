@@ -12,6 +12,28 @@ from abc import ABC, abstractmethod
 from typing import AsyncIterator, Dict, Any, Optional
 
 
+def join_text_parts(content: Any) -> Any:
+    """
+    Turns the list form of a chat message into plain text.
+
+    OpenAI allows two forms of "content": a text, or a list of parts such as
+    [{"type": "text", "text": "Hi"}]. `vllm bench serve` sends the list form. The guardrail, the
+    cache and the engines here work with plain text, so the parts are joined.
+
+    Anything that is not a pure text list is returned unchanged. The caller checks for a string
+    afterwards, so a picture is refused with a clear error and never silently dropped.
+    """
+    if not isinstance(content, list) or not content:
+        return content
+    texts = []
+    for part in content:
+        is_text = isinstance(part, dict) and part.get("type") == "text"
+        if not is_text or not isinstance(part.get("text"), str):
+            return content
+        texts.append(part["text"])
+    return "".join(texts)
+
+
 def copy_client_settings(
     payload: Dict[str, Any], engine_options: Optional[Dict[str, Any]], names: Dict[str, str]
 ) -> None:

@@ -93,6 +93,36 @@ def test_only_settings_the_client_chose_are_passed_on(
     assert queued[0]["max_tokens"] == expected_reserved
 
 
+def test_content_may_be_a_list_of_text_parts(
+    client: TestClient, queued: list[dict[str, Any]]
+) -> None:
+    """This is how `vllm bench serve` sends every prompt. The engine must get plain text."""
+    parts = [{"type": "text", "text": "How do I "}, {"type": "text", "text": "sort?"}]
+    message = {"role": "user", "content": parts}
+    assert client.post(
+        "/v1/chat/completions", json={"model": "m", "messages": [message]}
+    ).status_code == 200
+    assert queued[0]["prompt"] == "How do I sort?"
+    assert queued[0]["messages"] == [{"role": "user", "content": "How do I sort?"}]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [],
+        [{"type": "text"}],
+        [{"type": "text", "text": "What is this?"}, {"type": "image_url", "image_url": {"url": "x"}}],
+    ],
+)
+def test_content_that_is_not_only_text_is_refused(
+    client: TestClient, queued: list[dict[str, Any]], content: list[Any]
+) -> None:
+    """Dropping a picture silently would give an answer to a different question."""
+    body = {"model": "m", "messages": [{"role": "user", "content": content}]}
+    assert client.post("/v1/chat/completions", json=body).status_code == 422
+    assert queued == []
+
+
 def _record_requests(adapter: Any, answer: str) -> list[dict[str, Any]]:
     """Connects the adapter to a fake engine and returns the list that collects its requests."""
     sent: list[dict[str, Any]] = []

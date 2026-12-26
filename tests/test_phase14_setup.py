@@ -9,9 +9,10 @@ import re
 
 import pytest
 
+from bench_config import read_env_keys
 from engine_config import EngineSpec, build_adapter, load_engine_specs
 from scripts import build_bench_dataset
-from scripts.add_benchmark_tenants import TENANT_FILES, add_benchmark_tenants, read_env_keys
+from scripts.add_benchmark_tenants import TENANT_FILES, add_benchmark_tenants
 from tenants import load_tenants
 
 DASHBOARDS = Path("monitoring/grafana/dashboards")

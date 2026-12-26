@@ -27,6 +27,9 @@ import sys
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from bench_config import read_env_keys  # noqa: E402  (the import needs the line above)
 
 # The gateway on this computer reads the first file, the gateway in Docker reads the second.
 TENANT_FILES = (Path("tenants.yaml"), Path("deploy/gateway-config/tenants.yaml"))
@@ -36,18 +39,6 @@ BENCHMARK_TENANTS = {
     "benchmark": ("off", "LANDAUER_BENCH_API_KEY"),
     "benchmark_cache": ("isolated", "LANDAUER_BENCH_CACHE_API_KEY"),
 }
-
-
-def read_env_keys(env_file: Path) -> dict[str, str]:
-    """Returns the NAME=value lines of an .env file. A missing file gives an empty result."""
-    if not env_file.is_file():
-        return {}
-    values: dict[str, str] = {}
-    for line in env_file.read_text(encoding="utf-8").splitlines():
-        name, separator, value = line.partition("=")
-        if separator and not name.strip().startswith("#"):
-            values[name.strip()] = value.strip()
-    return values
 
 
 def save_env_key(env_file: Path, name: str, value: str) -> None:
