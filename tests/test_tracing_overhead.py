@@ -40,7 +40,7 @@ def test_every_setting_runs_first_once() -> None:
 
 def test_highest_ratio_within_the_noise_is_chosen() -> None:
     """
-    Off took 20, 22 and 21 ms, so the noise is 2 ms.
+    Off took 20, 22 and 21 ms, so the noise is 2 ms, which is just below 10% of 21 ms.
     100% costs +5, +4 and +3, in the middle +4: above the noise.
     50% costs +1, +2 and +2, in the middle +2: exactly the noise, which is still allowed.
     """
@@ -57,6 +57,23 @@ def test_no_ratio_is_chosen_when_all_cost_too_much() -> None:
     """The tool must say so instead of picking the least bad setting."""
     results = [_run(0, None, 20), _run(1, None, 20), _run(0, 0.1, 25), _run(1, 0.1, 25)]
     assert overhead.choose_ratio(results) is None
+
+
+def test_nothing_is_chosen_from_a_noisy_measurement() -> None:
+    """
+    Off took 20 and 30 ms. With 10 ms of noise, a cost of 5 ms would go unnoticed and pass.
+    """
+    results = [_run(0, None, 20), _run(1, None, 30), _run(0, 1.0, 25), _run(1, 1.0, 35)]
+    assert overhead.measure_overhead(results, 1.0) < overhead.measure_noise(results)
+    assert overhead.choose_ratio(results) is None
+
+
+def test_first_measurement_is_reported_as_too_rough() -> None:
+    """The real first run on the laptop: 47 ms of noise on 70.5 ms. It must not pick 100%."""
+    report = overhead.summarize(Path("archive/phase13"))
+    assert "up to 47.00 ms" in report
+    assert "too rough to choose a setting" in report
+    assert report == Path("archive/phase13/tracing_overhead.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(

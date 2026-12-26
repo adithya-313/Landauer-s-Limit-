@@ -6,16 +6,16 @@ requests can be recorded for free.
 
 What it does:
 1. Restarts the gateway with one setting: tracing off, or on for 100%, 50% or 10% of requests.
-2. Asks every benchmark question once, so the cache is filled the same way each time. Half of
-   the ten questions name no topic that the cache knows, and the cache never stores those. So
-   each run is a mix: about half cached answers and half answers from the engine.
-3. Runs the normal benchmark (orchestrator.py) with 10 users at once.
+2. Asks five benchmark questions, so their answers are in the cache.
+3. Runs the normal benchmark (orchestrator.py) with 10 users at once and only those questions.
 4. Repeats this for every setting, several rounds, and compares the results.
 
-Why the comparison uses cache hits: a cached answer needs no engine, so its time is only the
-gateway's own work. That is the work tracing adds to. An answer from the engine takes seconds
-and varies far more than tracing could ever add, so the effect would be invisible there. The
-engine's times are reported too, to show what a normal user would notice.
+Why only cached answers: they need no engine, so their time is only the gateway's own work. That
+is the work tracing adds to. An answer from the engine takes seconds, and while it is written the
+engine also slows down everything else on the machine. The first measurement
+(archive/phase13/tracing_overhead.md) mixed both, and runs without tracing already differed so
+much from each other that the cost of tracing could not be seen. This is also the worst case for
+tracing: the gateway is as busy as it can be, and there is no engine time to hide the cost.
 
 Why several rounds in changing order: a laptop gets warmer and slower over time. If "off" always
 ran first, that would look like a cost of tracing. Each round starts with another setting, and
@@ -26,14 +26,16 @@ How the result is chosen (choose_ratio):
   that of "off" in the same round.
 - Noise = the largest difference between any two "off" runs. They are identical, so this is how
   much a result changes by chance alone.
-- The highest ratio whose overhead is not above the noise wins, because recording more requests
-  is more useful as long as it costs nothing that can be measured.
+- If the noise is above 10% of the normal time, the measurement is too rough and nothing is
+  chosen. Without this limit, a worse measurement would make it easier for a costly setting to win.
+- Otherwise the highest ratio whose overhead is not above the noise wins, because recording more
+  requests is more useful as long as it costs nothing that can be measured.
 
 Usage, with the Docker stack running and the engine ready:
     python scripts/measure_tracing_overhead.py --engine llamacpp_local --quantization gguf_q4
     python scripts/measure_tracing_overhead.py --summarize-only
 
-Output, in archive/phase13/: the raw results of every run, one manifest per run, and
+Output, in archive/phase13/cached_answers/ (or --output-dir): the raw results of every run, one manifest per run, and
 tracing_overhead.md with the comparison. --summarize-only rebuilds that file from the raw results.
 """
 
@@ -64,7 +66,19 @@ SETTINGS: tuple[Optional[float], ...] = (None, 1.0, 0.5, 0.1)
 # A median of only a few values says little, so a run with fewer cache hits is not accepted.
 MIN_CACHE_HITS_PER_RUN = 20
 
-OUTPUT_DIR = Path("archive/phase13")
+# Noise above this share of the time without tracing makes a measurement too rough to use.
+MAX_NOISE_SHARE = 0.10
+
+# The benchmark questions that name a topic the cache knows. It never stores the other five.
+CACHED_QUESTIONS = (
+    "What is Docker?",
+    "How do I install Python 3.10 on Ubuntu?",
+    "What are the main features of Kubernetes?",
+    "How does asyncio work in Python?",
+    "Describe the lifecycle of a React component.",
+)
+
+DEFAULT_OUTPUT_DIR = Path("archive/phase13/cached_answers")
 
 
 @dataclass
@@ -151,8 +165,20 @@ def measure_overhead(results: list[RunResult], ratio: float) -> float:
     return statistics.median(differences)
 
 
+def is_precise_enough(results: list[RunResult]) -> bool:
+    """Returns False if the noise is above MAX_NOISE_SHARE of the usual time without tracing."""
+    usual_time = statistics.median(r.hit_median_ms for r in results if r.ratio is None)
+    return measure_noise(results) <= MAX_NOISE_SHARE * usual_time
+
+
 def choose_ratio(results: list[RunResult]) -> Optional[float]:
-    """Returns the highest ratio whose overhead is not above the noise, or None if none is."""
+    """
+    Returns the highest ratio whose overhead is not above the noise.
+
+    Returns None if there is no such ratio, or if the measurement is too rough to tell.
+    """
+    if not is_precise_enough(results):
+        return None
     noise = measure_noise(results)
     ratios = sorted({r.ratio for r in results if r.ratio is not None}, reverse=True)
     for ratio in ratios:
@@ -201,11 +227,15 @@ def format_report(results: list[RunResult], context: dict[str, Any]) -> str:
             f"| {statistics.median(r.requests_per_second for r in runs):.2f} "
             f"| {sum(r.failed for r in runs)} of {sum(r.requests for r in runs)} |"
         )
-    decision = (
-        "Every setting costs more than the noise, so none of them is free."
-        if chosen is None
-        else f"The highest setting that is not above the noise is **{setting_name(chosen)}**."
-    )
+    if not is_precise_enough(results):
+        decision = (
+            f"That is more than {MAX_NOISE_SHARE:.0%} of the usual time, so this measurement is "
+            "**too rough to choose a setting**."
+        )
+    elif chosen is None:
+        decision = "Every setting costs more than the noise, so none of them is free."
+    else:
+        decision = f"The highest setting that is not above the noise is **{setting_name(chosen)}**."
     lines += [
         "",
         f"Noise: runs without tracing differed by up to {noise:.2f} ms from each other. {decision}",
@@ -234,6 +264,32 @@ def summarize(output_dir: Path) -> str:
     return format_report(results, context)
 
 
+async def fill_cache(orchestrator: Any, engine: str) -> None:
+    """
+    Asks every question until its answer comes from the cache.
+
+    The first answer comes from the engine and is stored just after it was sent, so a second or
+    third request can be needed. Raises RuntimeError if the engine fails or nothing is stored.
+    """
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        for question in CACHED_QUESTIONS:
+            for _ in range(5):
+                response = await client.post(
+                    orchestrator.GATEWAY_URL,
+                    headers={"X-API-Key": orchestrator.API_KEY},
+                    json={"model": "benchmark", "engine": engine, "max_tokens": 50,
+                          "messages": [{"role": "user", "content": question}]},
+                )
+                response.raise_for_status()
+                if "[Engine error" in response.text:
+                    raise RuntimeError(f"The engine '{engine}' does not answer. Is it running?")
+                if response.headers.get("X-Cache") == "HIT":
+                    break
+                await asyncio.sleep(1.0)
+            else:
+                raise RuntimeError(f"The answer to '{question}' was never cached")
+
+
 def restart_gateway(ratio: Optional[float]) -> None:
     """
     Restarts the gateway container with the given setting and waits until it is healthy.
@@ -251,21 +307,6 @@ def restart_gateway(ratio: Optional[float]) -> None:
         ["docker", "compose", "up", "-d", "--force-recreate", "--no-deps", "--wait", "gateway"],
         check=True, env=environment, cwd=REPO_ROOT,
     )
-
-
-async def fill_cache(orchestrator: Any, engine: str) -> None:
-    """Asks every benchmark question once, one after the other. Raises if an answer fails."""
-    async with httpx.AsyncClient(timeout=180.0) as client:
-        for question in orchestrator._BENCH_PROMPTS:
-            response = await client.post(
-                orchestrator.GATEWAY_URL,
-                headers={"X-API-Key": orchestrator.API_KEY},
-                json={"model": "benchmark", "engine": engine, "max_tokens": 50,
-                      "messages": [{"role": "user", "content": question}]},
-            )
-            response.raise_for_status()
-            if "[Engine error" in response.text:
-                raise RuntimeError(f"The engine '{engine}' does not answer. Is it running?")
 
 
 async def run_one(args: argparse.Namespace, round_number: int, ratio: Optional[float]) -> str:
@@ -291,17 +332,17 @@ async def run_one(args: argparse.Namespace, round_number: int, ratio: Optional[f
     started_at = datetime.now(timezone.utc).isoformat()
     telemetry = await orchestrator.run_benchmark(
         engine=args.engine, quantization=args.quantization, concurrency=args.concurrency,
-        duration_seconds=args.duration, run_id=run_id,
+        duration_seconds=args.duration, run_id=run_id, prompts=CACHED_QUESTIONS,
     )
     finished_at = datetime.now(timezone.utc).isoformat()
 
     output_files = {}
     for source in (Path(telemetry), Path(f"power_draw_{run_id}.log")):
-        target = OUTPUT_DIR / source.name
+        target = args.output_dir / source.name
         shutil.move(source, target)
         output_files[target.as_posix()] = manifests.hash_files([target])[target.as_posix()]
 
-    records = [json.loads(line) for line in (OUTPUT_DIR / Path(telemetry).name).read_text(encoding="utf-8").splitlines()]
+    records = [json.loads(line) for line in (args.output_dir / Path(telemetry).name).read_text(encoding="utf-8").splitlines()]
     result = summarize_run(records, round_number, ratio)
     print(f"round {round_number + 1} | tracing {setting_name(ratio):>4} | {result.requests} requests | "
           f"{result.cache_hits} cache hits | median {result.hit_median_ms:.2f} ms", flush=True)
@@ -315,7 +356,7 @@ async def run_one(args: argparse.Namespace, round_number: int, ratio: Optional[f
         gpu_info_error=gpu_error, output_files=output_files,
     )
     manifest["tracing_sample_ratio"] = ratio
-    manifests.write_manifest(manifest, OUTPUT_DIR / "manifests")
+    manifests.write_manifest(manifest, args.output_dir / "manifests")
     return run_id
 
 
@@ -323,10 +364,10 @@ async def measure(args: argparse.Namespace) -> None:
     """Runs all rounds. Stops at the first problem, because a gap would make the rounds unequal."""
     import run_with_manifest as manifests
 
-    if (OUTPUT_DIR / "runs.json").exists():
-        sys.exit(f"{OUTPUT_DIR / 'runs.json'} already exists. Move the old measurement away first.")
+    if (args.output_dir / "runs.json").exists():
+        sys.exit(f"{args.output_dir / 'runs.json'} already exists. Move the old measurement away first.")
     manifests.verify_engine_model(args.engine)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    args.output_dir.mkdir(parents=True, exist_ok=True)
 
     runs = []
     try:
@@ -346,7 +387,7 @@ async def measure(args: argparse.Namespace) -> None:
         "duration_seconds": args.duration, "gpu_name": manifests.get_gpu_info()[0],
         "measured_on": datetime.now(timezone.utc).date().isoformat(), "runs": runs,
     }
-    (OUTPUT_DIR / "runs.json").write_text(
+    (args.output_dir / "runs.json").write_text(
         json.dumps(context, indent=2) + "\n", encoding="utf-8", newline="\n"
     )
 
@@ -357,7 +398,8 @@ def main() -> None:
     parser.add_argument("--engine", default="llamacpp_local", help="Engine to benchmark.")
     parser.add_argument("--quantization", default="gguf_q4", help="Quantization label.")
     parser.add_argument("--concurrency", type=int, default=10, help="Users at once.")
-    parser.add_argument("--duration", type=int, default=60, help="Seconds per run.")
+    parser.add_argument("--duration", type=int, default=10, help="Seconds per run.")
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="Result folder.")
     parser.add_argument("--rounds", type=int, default=4, help="Times each setting is measured.")
     parser.add_argument("--summarize-only", action="store_true", help="Only rebuild the report.")
     args = parser.parse_args()
@@ -370,8 +412,8 @@ def main() -> None:
         load_env_file()
         asyncio.run(measure(args))
 
-    report = summarize(OUTPUT_DIR)
-    (OUTPUT_DIR / "tracing_overhead.md").write_text(report, encoding="utf-8", newline="\n")
+    report = summarize(args.output_dir)
+    (args.output_dir / "tracing_overhead.md").write_text(report, encoding="utf-8", newline="\n")
     print(report)
 
 

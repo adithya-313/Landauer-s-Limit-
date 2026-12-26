@@ -17,7 +17,7 @@ Times are for answers from the cache, which show only the gateway's own work.
 | 50% | 47.00 | 258.00 | -15.50 | no | 19473 | 1.11 | 0 of 359 |
 | 10% | 77.75 | 336.00 | +7.75 | no | 18000 | 1.09 | 0 of 333 |
 
-Noise: runs without tracing differed by up to 47.00 ms from each other. The highest setting that is not above the noise is **100%**.
+Noise: runs without tracing differed by up to 47.00 ms from each other. That is more than 10% of the usual time, so this measurement is **too rough to choose a setting**.
 
 ## All runs
 
