@@ -154,9 +154,12 @@ def test_knee(p95_by_rate: dict[float, float], expected: tuple[float, bool]) -> 
 
 
 def test_overhead_compares_each_prompt_with_itself() -> None:
-    """The gateway adds 5 ms to both shared prompts. Failed and unmatched prompts do not count."""
-    direct = [record("short", 10), record("long", 900), record("failed", 1, error="x"), record("a", 1)]
-    gateway = [record("long", 905), record("short", 15), record("failed", 50), record("a", 1, error="x")]
+    """
+    The gateway adds 5 ms to a typical shared prompt. Failed and unmatched prompts do not count, and
+    one prompt that was 2 s slower by accident does not change the result.
+    """
+    direct = [record("short", 10), record("long", 900), record("failed", 1, error="x"), record("a", 1), record("slow", 10)]
+    gateway = [record("long", 905), record("short", 15), record("failed", 50), record("a", 1, error="x"), record("slow", 2010)]
     assert median_added_ms(gateway, direct, "ttft_ms") == 5
     assert median_added_ms(gateway, direct, "total_ms") == 5
     assert median_added_ms(direct, gateway, "ttft_ms") == -5

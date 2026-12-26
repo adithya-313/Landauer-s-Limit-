@@ -39,7 +39,7 @@ if os.environ.get("FAKE_FAILS"):
     sys.exit("the engine is gone")
 json.dump({
     "duration": count / 2, "ttfts": [first] * count, "itls": [[0.01, 0.01]] * count,
-    "output_lens": [3] * count, "start_times": list(range(count)), "errors": [""] * count,
+    "output_lens": [int(os.environ.get("FAKE_TOKENS", "3"))] * count, "start_times": list(range(count)), "errors": [""] * count,
     "generated_texts": ["a b c"] * count, "request_goodput": 2.0, "failed": 0,
 }, open(os.path.join(value("--result-dir"), "raw.json"), "w"))
 """
@@ -148,6 +148,17 @@ def test_a_failed_tool_leaves_no_finished_run(
     with pytest.raises(bench.BenchmarkError, match="the engine is gone"):
         bench.measure(session, spec)
     assert not bench.is_finished(spec.folder)
+
+
+def test_an_engine_that_ignores_the_length_limit_is_refused(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """140 tokens are within 10% of the limit of 128, 141 are not."""
+    monkeypatch.setenv("FAKE_TOKENS", "140")
+    bench.measure(session, _one_run(session))
+    monkeypatch.setenv("FAKE_TOKENS", "141")
+    with pytest.raises(bench.BenchmarkError, match="141 tokens"):
+        bench.measure(session, _one_run(session))
 
 
 def test_order_of_runs_is_fair(session: bench.Session) -> None:

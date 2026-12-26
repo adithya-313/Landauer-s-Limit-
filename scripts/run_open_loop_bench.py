@@ -70,7 +70,7 @@ from bench_config import (  # noqa: E402  (the import needs the line above)
     run_folder,
 )
 import model_manifest  # noqa: E402
-from open_loop_results import read_tool_result, summarize_run  # noqa: E402
+from open_loop_results import RequestRecord, read_tool_result, summarize_run  # noqa: E402
 from pricing import POWER_LOG_HEADER, POWER_LOG_NOT_MEASURED, read_power_samples  # noqa: E402
 import run_with_manifest as manifests  # noqa: E402
 from slo import SloConfig, load_slo  # noqa: E402
@@ -280,6 +280,8 @@ def tool_arguments(session: Session, spec: RunSpec, run_id: str) -> list[str]:
       adds it as well, and every prompt would contain it twice.
     - --disable-shuffle: keeps the file order, which is how results find their prompt ID.
     - tpot: the tool's name for the average time per token, our ITL.
+    - --extra-body: the tool limits the answer with "max_completion_tokens". Older Ollama versions
+      only know the older name "max_tokens" and would write without a limit, so both are sent.
     """
     method = session.config.methodology
     limits = session.slo.tiers["premium"]
@@ -296,7 +298,7 @@ def tool_arguments(session: Session, spec: RunSpec, run_id: str) -> list[str]:
         "--dataset-name", "custom", "--skip-chat-template", "--disable-shuffle",
         "--num-prompts", str(spec.prompt_count),
         "--custom-output-len", str(method.output_tokens),
-        "--temperature", "0",
+        "--temperature", "0", "--extra-body", json.dumps({"max_tokens": method.output_tokens}),
         "--request-rate", str(spec.rate), "--burstiness", "1.0", "--seed", str(spec.seed),
         "--num-warmups", str(method.warmup_requests),
         "--goodput", f"ttft:{limits.ttft_ms:g}", f"tpot:{limits.itl_ms:g}",
@@ -440,6 +442,19 @@ def write_manifest(session: Session, spec: RunSpec, run_id: str, started_at: str
     write_json(spec.folder / "manifest.json", manifest)
 
 
+def check_answer_length(records: list[RequestRecord], limit: int) -> None:
+    """
+    Raises BenchmarkError if an answer is clearly longer than the limit.
+
+    An engine that ignores the limit does more work per request than the others, and the comparison
+    would be unfair. 10% are allowed, because for the gateway path the tool counts the tokens from
+    the finished text, which can give a slightly different number.
+    """
+    longest = max((record.output_tokens for record in records), default=0)
+    if longest > limit * 1.1:
+        raise BenchmarkError(f"An answer has {longest} tokens, but the limit is {limit}.")
+
+
 def measure(session: Session, spec: RunSpec) -> dict[str, Any]:
     """Makes one complete run and saves its four files. Returns the content of result.json."""
     wait_for_idle_gpu(session)
@@ -455,6 +470,7 @@ def measure(session: Session, spec: RunSpec) -> dict[str, Any]:
         raise BenchmarkError(f"The tool never printed '{TOOL_STARTS_LINE}'. Was it updated?")
 
     records = read_tool_result(raw, read_prompt_ids(spec.prompt_file, spec.prompt_count))
+    check_answer_length(records, session.config.methodology.output_tokens)
     lines = [json.dumps(record.to_dict(), separators=(",", ":")) for record in records]
     (spec.folder / "requests.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
 
@@ -509,6 +525,7 @@ def find_plan(session: Session, name: str, configuration: Configuration) -> Plan
     finally:
         shutil.rmtree(spec.folder, ignore_errors=True)
     records = read_tool_result(raw, read_prompt_ids(PROMPT_FILE, spec.prompt_count))
+    check_answer_length(records, session.config.methodology.output_tokens)
     errors = [record.error for record in records if record.error is not None]
     if errors:
         raise BenchmarkError(f"{len(errors)} requests failed in the capacity run, first: {errors[0]}")

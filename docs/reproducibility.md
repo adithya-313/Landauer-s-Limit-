@@ -89,6 +89,8 @@ Database schema versioning is managed via Alembic under `migrations/`.
   The gateway reads them at startup when `LANDAUER_TENANT_SOURCE=postgres`.
 - **Trace link**: `0005_add_trace_id_to_telemetry_events.py` adds the optional column `trace_id` to
   `telemetry_events`. `NULL` means the request has no trace in Jaeger.
+- **Open-loop results**: `0006_add_open_loop_results_table.py` creates `open_loop_results`, one row per run
+  of the open-loop benchmark. Each row points to its row in `run_manifests`. See `docs/open_loop_benchmark.md`.
 - **Parity verification**: `scripts/check_schema_parity.py` ensures that a fresh database initialized
   from `db/init/001_schema.sql` matches the schema produced by running `alembic upgrade head`
   from scratch. CI runs this check on every pull request.
@@ -127,7 +129,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `finished_at` | `str (ISO-8601 UTC)` | Benchmark completion timestamp. |
 | `engine` | `str` | Inference engine key (e.g. llamacpp_local, vllm_local). |
 | `quantization` | `str` | Quantization format specification (e.g. q4, awq). |
-| `concurrency` | `int` | Number of concurrent simulated client requests. |
+| `concurrency` | `int` | Number of concurrent simulated client requests. 0 for open-loop runs, which have no limit. |
 | `duration_seconds` | `int` | Target benchmark duration in seconds. |
 | `injected_failure` | `str | None` | Active failure injection scenario name, if any. |
 | `git_commit` | `str` | Exact 40-character Git SHA at time of benchmark run. |

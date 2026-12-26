@@ -25,7 +25,7 @@ FIELD_DESCRIPTIONS: Dict[str, Tuple[str, str]] = {
     "duration_seconds": ("int", "Target benchmark duration in seconds."),
     "engine": ("str", "Inference engine key (e.g. llamacpp_local, vllm_local)."),
     "quantization": ("str", "Quantization format specification (e.g. q4, awq)."),
-    "concurrency": ("int", "Number of concurrent simulated client requests."),
+    "concurrency": ("int", "Number of concurrent simulated client requests. 0 for open-loop runs, which have no limit."),
     "injected_failure": ("str | None", "Active failure injection scenario name, if any."),
     "git_commit": ("str", "Exact 40-character Git SHA at time of benchmark run."),
     "git_dirty": ("bool", "Flag indicating whether uncommitted git changes existed."),
