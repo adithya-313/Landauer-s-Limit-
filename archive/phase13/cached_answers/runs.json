@@ -1,0 +1,90 @@
+{
+  "engine": "llamacpp_local",
+  "quantization": "gguf_q4",
+  "concurrency": 10,
+  "duration_seconds": 10,
+  "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "measured_on": "2026-12-26",
+  "runs": [
+    {
+      "run_id": "58716406-2831-411e-869e-f6e724e5a7ec",
+      "round": 0,
+      "ratio": null
+    },
+    {
+      "run_id": "85ce2a55-d0b3-4b54-b271-78cc4b29a7ca",
+      "round": 0,
+      "ratio": 1.0
+    },
+    {
+      "run_id": "7d089051-f5e1-4122-b43a-cce227c07c35",
+      "round": 0,
+      "ratio": 0.5
+    },
+    {
+      "run_id": "9bc5c7a7-4596-4349-8bf4-6120111db43b",
+      "round": 0,
+      "ratio": 0.1
+    },
+    {
+      "run_id": "234d8a05-96b6-4640-900f-f81ee20b3b0e",
+      "round": 1,
+      "ratio": 1.0
+    },
+    {
+      "run_id": "83732b6b-7173-499e-811e-c87f3c90a39e",
+      "round": 1,
+      "ratio": 0.5
+    },
+    {
+      "run_id": "743971f1-c87d-4c1d-9792-b017b7f9efb0",
+      "round": 1,
+      "ratio": 0.1
+    },
+    {
+      "run_id": "3d2d2148-ad44-4ef4-b520-f258401177c9",
+      "round": 1,
+      "ratio": null
+    },
+    {
+      "run_id": "3d84e4e8-4bc9-4557-98ca-604b6eb9e4cc",
+      "round": 2,
+      "ratio": 0.5
+    },
+    {
+      "run_id": "2f218ac7-9d66-4f8a-9512-2ae469ed40c2",
+      "round": 2,
+      "ratio": 0.1
+    },
+    {
+      "run_id": "9b7f8fe0-15fe-4884-925f-ca112e8fa659",
+      "round": 2,
+      "ratio": null
+    },
+    {
+      "run_id": "72de4814-52ad-4b4e-aa33-e8f40ebfda26",
+      "round": 2,
+      "ratio": 1.0
+    },
+    {
+      "run_id": "e1414df2-4cf7-45de-8740-901c060cca7c",
+      "round": 3,
+      "ratio": 0.1
+    },
+    {
+      "run_id": "035d689c-d163-47ba-995c-234525f9b6b7",
+      "round": 3,
+      "ratio": null
+    },
+    {
+      "run_id": "88771b5c-6dc6-4a75-96f9-70be71e56843",
+      "round": 3,
+      "ratio": 1.0
+    },
+    {
+      "run_id": "e54a1b1f-bc3d-4140-b31f-37212a18ba97",
+      "round": 3,
+      "ratio": 0.5
+    }
+  ]
+}
