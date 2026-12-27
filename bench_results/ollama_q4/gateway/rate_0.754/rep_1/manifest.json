@@ -1,0 +1,71 @@
+{
+  "concurrency": 0,
+  "config_files_missing": [],
+  "config_hashes": {
+    "bench_data/open_loop_prompts.jsonl": "c9739f496a8a3791825109970f51648181fd3666d241a376f23ba40189662118",
+    "config.yaml": "e686c5cf2afb07dab6238302653e43df9caa51e9c81f5b9a453bc02f961d9dc0",
+    "config/benchmark.yaml": "8acc682b33f79ba40dc740dbf83d5306933bac6673e374b3d0ac36470ba8bf62",
+    "config/slo.yaml": "a49c45fbe58c8fb332f681b5e385e423db7880ab4ced3d47864da1d59c5eea13",
+    "deploy/gateway-config/config.yaml": "9a36d7fe08649a940b0b4bf9a2c9deb458755a51cd9f4bf94be2628d15485e0e",
+    "deploy/gateway-config/tenants.yaml": "c778e4ea80e629e24009c1ab8b062d407847fb4e525ece61072de7b2fa58e2b0",
+    "models/manifest.yaml": "71369df976c61269c0346ba2f860e00fc51fd1e0722f297393ddc01a0ea53a94",
+    "tenants.yaml": "94e98c58e975ac243341416d6928ecf8b7f49984db93dce9a242f090505c0a1f"
+  },
+  "cuda_version": "13.2",
+  "duration_seconds": 62,
+  "engine": "llamacpp_local",
+  "engine_model": {
+    "id": "ollama/qwen2.5:1.5b",
+    "quantization": "Q4_K_M",
+    "revision": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"
+  },
+  "finished_at": "2026-12-27T06:00:31.084499+00:00",
+  "git_commit": "72584810acc3dec47d8fcfe6a499cbb5e5cfc4e4",
+  "git_dirty": false,
+  "gpu_driver": "595.71",
+  "gpu_info_error": null,
+  "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "injected_failure": null,
+  "lockfile_hashes": {
+    "requirements-ci.lock": "f89f0dad86b5b885799dc37a1417b66c17b65d559af0bc43c5bac550d68b9a74",
+    "requirements-gateway.lock": "158d2f69b10025dc9af44661c3e533f2430a49f415b7c979d1181aa4036ac509",
+    "requirements-migrations.lock": "f4dc5380cef09115171c4f87970d20509a43a810bd8b9a79d8114aa1aa84fe11"
+  },
+  "model_revisions": {
+    "Qwen/Qwen2.5-0.5B-Instruct-GGUF": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "Qwen/Qwen2.5-1.5B-Instruct": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "Qwen/Qwen2.5-1.5B-Instruct-AWQ": "3ecffa0ceb27851800f45519bab9c457a04405e1",
+    "custom_runtime": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8": "980229dd1b72da88536f850553a1cb9187fabc83",
+    "ollama/qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+    "sentence-transformers/all-MiniLM-L6-v2": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+  },
+  "open_loop": {
+    "arrivals": "poisson",
+    "client": "landauer-bench-client:phase14",
+    "configuration": "ollama_q4",
+    "other_containers": {
+      "containers": 10,
+      "cpu_percent": 37.4
+    },
+    "path": "gateway",
+    "prompts": 45,
+    "rehearsal": false,
+    "repetition": 1,
+    "request_rate": 0.754,
+    "scenario": "engine",
+    "seed": 101
+  },
+  "output_files": {
+    "bench_results/ollama_q4/gateway/rate_0.754/rep_1/power_draw.log": "ea4168090f872324d98e9fceb0e29a8f84ca29affd271fc1406fd1dcdb5bb98c",
+    "bench_results/ollama_q4/gateway/rate_0.754/rep_1/requests.jsonl": "53e66c666de760cabbc8452e7a15972f99206c67be086a0002eec84523873dfa",
+    "bench_results/ollama_q4/gateway/rate_0.754/rep_1/result.json": "1c77304ad7446f87c6b512cd2f6fa492a38f66a2f89b40cc4f9322e5ab173304"
+  },
+  "quantization": "gguf-q4_k_m",
+  "routing_rule_set_version": null,
+  "run_id": "cc7801fe-1bd2-4786-8025-4e06f5d9620c",
+  "schema_version": 1,
+  "slo_version": "1",
+  "started_at": "2026-12-27T05:58:39.473375+00:00",
+  "version_notes": "routing rule set versions start in Phase 17"
+}
