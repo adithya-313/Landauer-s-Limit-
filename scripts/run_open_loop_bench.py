@@ -92,8 +92,23 @@ ENGINE_CONTAINER = "landauer_bench_engine"
 CLIENT_CONTAINER = "landauer_bench_client"
 # A single run takes a few minutes. After this long the tool or Docker is stuck.
 TOOL_TIMEOUT_SECONDS = 3600.0
-# The first start downloads the model, 1 to 2 GB, possibly over a phone hotspot.
-ENGINE_START_SECONDS = 3600
+ENGINE_START_SECONDS = 1200
+
+# Downloading a model, 1 to 2 GB, possibly over a phone hotspot. A new attempt continues where the
+# last one stopped. 20 attempts with 60 s between them survive a longer loss of the connection.
+DOWNLOAD_ATTEMPTS = 20
+DOWNLOAD_PAUSE_SECONDS = 60.0
+DOWNLOAD_TIMEOUT_SECONDS = 3600.0
+# Runs inside the container with: model name, revision, names of the files that must be there.
+# Without internet, snapshot_download returns the files it already has, even if some are missing.
+DOWNLOAD_PROGRAM = """
+import os, sys
+from huggingface_hub import snapshot_download
+repo, revision, *needed_files = sys.argv[1:]
+folder = snapshot_download(repo, revision=revision)
+missing = [name for name in needed_files if not os.path.exists(os.path.join(folder, name))]
+sys.exit(f"missing files: {missing}" if missing else 0)
+"""
 
 
 RETRY_PAUSE_SECONDS = 30.0
@@ -312,9 +327,52 @@ def build_client_image(session: Session) -> None:
         raise BenchmarkError(f"Could not build the client image:\n{done.stderr[-2000:]}")
 
 
+def download_model(session: Session, model_id: str) -> None:
+    """
+    Makes sure that the model is in the Docker volume, and downloads what is missing.
+
+    Every second attempt asks a public name server (1.1.1.1) for the address of the download site.
+    On 2026-12-28 Docker's own one did not work, although the laptop was online.
+    Raises BenchmarkError with the last message if all attempts fail.
+    """
+    client = session.config.client
+    entry = model_manifest.load_manifest("models/manifest.yaml")["models"][model_id]
+    message = ""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        name_server = ["--dns", "1.1.1.1"] if attempt % 2 == 0 else []
+        command = [
+            "docker", "run", "--rm", "--name", CLIENT_CONTAINER, *name_server,
+            *memory_arguments(client.client_memory_gb, swap_gb=0),
+            "-v", f"{client.model_volume}:/root/.cache/huggingface",
+            "--entrypoint", "python3", client.engine_image, "-c", DOWNLOAD_PROGRAM,
+            entry["repo"], entry["revision"], *entry["files"],
+        ]
+        remove_container(CLIENT_CONTAINER)
+        try:
+            done = subprocess.run(
+                command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=DOWNLOAD_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            message = "it took longer than an hour"
+        else:
+            if done.returncode == 0:
+                return
+            message = (done.stderr.strip().splitlines() or ["no message"])[-1]
+        check_docker_answers()
+        print(f"Download attempt {attempt} of {DOWNLOAD_ATTEMPTS} failed: {message}", flush=True)
+        if attempt < DOWNLOAD_ATTEMPTS:
+            time.sleep(DOWNLOAD_PAUSE_SECONDS)
+    raise BenchmarkError(f"Could not download {model_id}: {message}")
+
+
 def start_engine(session: Session, configuration: Configuration) -> None:
     """
     Starts the vLLM container, waits until it answers and checks its model files.
+
+    HF_HUB_OFFLINE=1 makes vLLM use the files from download_model() without asking the internet.
+    vLLM then names the model after its folder, so the normal name must be given explicitly.
+    Otherwise the gateway's requests would get the answer 404.
 
     Raises BenchmarkError with the last lines of its log if it stops or does not get ready.
     """
@@ -323,14 +381,15 @@ def start_engine(session: Session, configuration: Configuration) -> None:
     command = [
         "docker", "run", "-d", "--name", ENGINE_CONTAINER, "--gpus", "all", "-p", f"{client.engine_port}:8000",
         *memory_arguments(client.engine_memory_gb, client.engine_swap_gb),
-        "-e", "VLLM_WSL2_ENABLE_PIN_MEMORY=1",
+        "-e", "VLLM_WSL2_ENABLE_PIN_MEMORY=1", "-e", "HF_HUB_OFFLINE=1",
         "-v", f"{client.model_volume}:/root/.cache/huggingface",
         client.engine_image, *configuration.server_args,
+        "--served-model-name", configuration.direct_model,
     ]
     started = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if started.returncode != 0:
         raise BenchmarkError(f"Docker could not start vLLM: {started.stderr.strip()}")
-    print("Starting vLLM. The first time it downloads the model.", flush=True)
+    print("Starting vLLM.", flush=True)
 
     deadline = time.monotonic() + ENGINE_START_SECONDS
     while time.monotonic() < deadline:
@@ -752,6 +811,7 @@ def command_run(session: Session, name: str) -> None:
     check_free_memory(session, configuration)
     try:
         if starts_server:
+            download_model(session, configuration.direct_model)
             start_engine(session, configuration)
         plan = find_plan(session, name, configuration)
         measure_all(session, list_engine_runs(session, name, plan, api_key))

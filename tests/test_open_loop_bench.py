@@ -388,11 +388,59 @@ def test_both_containers_have_a_memory_limit(
     engine = next(command for command in commands if command[:2] == ["docker", "run"])
     assert engine[engine.index("--memory") + 1] == "3584m"
     assert engine[engine.index("--memory-swap") + 1] == "5632m"
+    # Offline, vLLM would use a folder name as model name, which the gateway does not ask for.
+    assert "HF_HUB_OFFLINE=1" in engine
+    assert engine[engine.index("--served-model-name") + 1] == "Qwen/Qwen2.5-1.5B-Instruct-AWQ"
 
     monkeypatch.undo()  # brings back the real client_command, which the session fixture replaces
     session.local_client = None
     client = bench.client_command(session, _one_run(session), "id", tmp_path)
     assert client[client.index("--memory") + 1] == client[client.index("--memory-swap") + 1] == "1536m"
+
+
+def test_a_lost_connection_does_not_end_the_download(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The third attempt works. Every second one uses the public name server."""
+    attempts = []
+
+    def fake_run(command: list[str], **options: Any) -> Any:
+        if command[:2] != ["docker", "run"]:
+            return bench.subprocess.CompletedProcess(command, 0, "", "")
+        attempts.append(command)
+        failed = len(attempts) < 3
+        return bench.subprocess.CompletedProcess(command, int(failed), "", "Traceback\nno name resolution\n")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    model = session.config.configurations["vllm_int8"].direct_model
+    bench.download_model(session, model)
+    assert [("--dns" in command) for command in attempts] == [False, True, False]
+    assert attempts[0][-3:] == [model, "980229dd1b72da88536f850553a1cb9187fabc83", "model.safetensors"]
+
+    attempts.clear()
+    monkeypatch.setattr(bench, "DOWNLOAD_ATTEMPTS", 2)
+    with pytest.raises(bench.BenchmarkError, match="Could not download .*no name resolution"):
+        bench.download_model(session, model)
+    assert len(attempts) == 2
+
+
+def test_an_unfinished_download_is_noticed(tmp_path: Path) -> None:
+    """Runs the real program from the container with a stand-in for the download library."""
+    (tmp_path / "huggingface_hub.py").write_text(
+        "def snapshot_download(repo, revision): return " + repr(str(tmp_path)), encoding="utf-8"
+    )
+    (tmp_path / "here.json").write_text("{}", encoding="utf-8")
+
+    def run(*files: str) -> Any:
+        return bench.subprocess.run(
+            [sys.executable, "-c", bench.DOWNLOAD_PROGRAM, "repo", "revision", *files],
+            capture_output=True, text=True, env={**bench.os.environ, "PYTHONPATH": str(tmp_path)},
+        )
+
+    assert run("here.json").returncode == 0
+    broken = run("here.json", "model.safetensors")
+    assert broken.returncode == 1 and "model.safetensors" in broken.stderr
 
 
 def test_a_docker_crash_ends_the_night_at_once(
