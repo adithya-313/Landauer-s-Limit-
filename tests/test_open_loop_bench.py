@@ -344,6 +344,107 @@ def test_load_of_other_containers_is_recorded(monkeypatch: pytest.MonkeyPatch) -
     assert bench.read_other_containers() is None
 
 
+@pytest.mark.parametrize(
+    ("free_kb", "name", "is_enough"),
+    [
+        (5242880, "vllm_awq", True),   # exactly 5 GB: 3.5 for vLLM and 1.5 for the load generator
+        (5242879 - 10240, "vllm_awq", False),
+        (1572864, "ollama_q4", True),  # Ollama runs outside Docker, so 1.5 GB are enough
+        (1000000, "ollama_q4", False),
+    ],
+)
+def test_too_little_memory_stops_before_anything_starts(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch, free_kb: int, name: str, is_enough: bool
+) -> None:
+    """Filling Docker's memory would stop the containers of every other project."""
+    session.local_client = None
+    meminfo = f"MemTotal: 8000000 kB\nMemFree: 1 kB\nMemAvailable: {free_kb} kB\n"
+
+    def fake_run(command: list[str], **options: Any) -> Any:
+        return bench.subprocess.CompletedProcess(command, 0, meminfo, "")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    configuration = session.config.configurations[name]
+    if is_enough:
+        bench.check_free_memory(session, configuration)
+    else:
+        with pytest.raises(bench.BenchmarkError, match="Not enough memory"):
+            bench.check_free_memory(session, configuration)
+
+
+def test_both_containers_have_a_memory_limit(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without a limit, one of them can take the memory of all projects."""
+    commands = []
+
+    def fake_run(command: list[str], **options: Any) -> Any:
+        commands.append(command)
+        return bench.subprocess.CompletedProcess(command, 1, "", "stop here")
+
+    monkeypatch.setattr(bench.subprocess, "run", fake_run)
+    with pytest.raises(bench.BenchmarkError):
+        bench.start_engine(session, session.config.configurations["vllm_awq"])
+    engine = next(command for command in commands if command[:2] == ["docker", "run"])
+    assert engine[engine.index("--memory") + 1] == "3584m"
+    assert engine[engine.index("--memory-swap") + 1] == "5632m"
+
+    monkeypatch.undo()  # brings back the real client_command, which the session fixture replaces
+    session.local_client = None
+    client = bench.client_command(session, _one_run(session), "id", tmp_path)
+    assert client[client.index("--memory") + 1] == client[client.index("--memory-swap") + 1] == "1536m"
+
+
+def test_a_docker_crash_ends_the_night_at_once(
+    session: bench.Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If Docker is down, the other engines must not be tried."""
+    session.local_client = None
+    session.config.unattended_order = ["vllm_awq", "vllm_int8"]
+    tried = []
+
+    def fake_run(session: bench.Session, name: str) -> None:
+        tried.append(name)
+        raise bench.BenchmarkError("unexpected EOF")
+
+    def docker_hangs(command: list[str], **options: Any) -> Any:
+        raise bench.subprocess.TimeoutExpired(command, 60)
+
+    monkeypatch.setattr(bench, "keep_computer_awake", lambda: None)
+    monkeypatch.setattr(bench, "command_run", fake_run)
+    monkeypatch.setattr(bench.subprocess, "run", docker_hangs)
+    with pytest.raises(bench.DockerDownError):
+        bench.command_all(session)
+    assert tried == ["vllm_awq"]
+
+
+def test_a_tool_that_hangs_is_ended(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the time limit this run would wait for a minute, and a real one forever."""
+    monkeypatch.setenv("FAKE_SECONDS", "60")
+    monkeypatch.setattr(bench, "TOOL_TIMEOUT_SECONDS", 1.0)
+    started = bench.time.monotonic()
+    with pytest.raises(bench.BenchmarkError, match="failed"):
+        bench.measure(session, _one_run(session))
+    assert bench.time.monotonic() - started < 30
+
+
+def test_battery_mode_is_refused(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The GPU is idle, but without the charger it is much slower."""
+    session.rehearsal = False
+    clock = iter(range(0, 100000, 100))
+    monkeypatch.setattr(bench.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(bench.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(bench, "read_gpu_load", lambda: 0.0)
+    monkeypatch.setattr(bench, "is_on_battery", lambda: True)
+    with pytest.raises(bench.BenchmarkError, match="battery"):
+        bench.wait_for_idle_gpu(session)
+
+
+def test_battery_state_can_be_read() -> None:
+    """Runs the real call, which matters on Windows. A desktop or server is never on battery."""
+    assert bench.is_on_battery() is False
+
+
 def test_uncommitted_code_is_refused(session: bench.Session, monkeypatch: pytest.MonkeyPatch) -> None:
     """The manifest would name a commit that is not the code that ran."""
     session.rehearsal = False
@@ -396,6 +497,20 @@ def test_report_refuses_mixed_conditions(finished: bench.Session) -> None:
     _change_json(manifest_file, gpu_name="Another GPU")
     with pytest.raises(report.ReportError, match="different GPUs"):
         _build(finished)
+
+
+def test_report_names_a_repetition_in_another_laptop_state(finished: bench.Session) -> None:
+    """One repetition with 16 ms instead of 10 ms per token is listed, and steady ones are not."""
+    assert "not in the same state" not in _build(finished)[0]
+    folder = run_folder(finished.results_dir, "ollama_q4", "direct", 1.0, 1)
+    records = [json.loads(line) for line in (folder / "requests.jsonl").read_text().splitlines()]
+    for record in records:
+        record["itl_ms"] = [16.0, 16.0]
+    lines = "\n".join(json.dumps(record) for record in records)
+    (folder / "requests.jsonl").write_text(lines, encoding="utf-8")
+    _change_json(folder / "result.json", itl_p50_ms=16.0, itl_p95_ms=16.0, total_p50_ms=132.0, total_p95_ms=132.0)
+    text = _build(finished)[0]
+    assert "- direct, rate 1, repetition 1: 16.0 ms, usually 10.0 ms" in text
 
 
 def test_two_of_three_repetitions_are_not_a_result(finished: bench.Session) -> None:

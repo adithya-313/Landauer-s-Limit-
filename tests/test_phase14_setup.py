@@ -20,11 +20,16 @@ DASHBOARDS = Path("monitoring/grafana/dashboards")
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """A folder with copies of both committed tenants files and an .env with one unrelated line."""
+    """A folder with both committed tenants files, without the benchmark tenants, and an .env with one unrelated line."""
     for relative_path in TENANT_FILES:
         target = tmp_path / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(relative_path.read_text(encoding="utf-8"), encoding="utf-8")
+        # The committed files hold the benchmark tenants of the owner's laptop, whose keys are not
+        # here. Without them, the copy looks like a project before its first setup.
+        content = relative_path.read_text(encoding="utf-8")
+        content = re.sub(r"  - tenant_id: benchmark.*\n(?:    .*\n)+", "", content)
+        assert "benchmark" not in content
+        target.write_text(content, encoding="utf-8")
     (tmp_path / ".env").write_text("POSTGRES_PASSWORD=keep-me\nLANDAUER_BENCH_API_KEY=\n", encoding="utf-8")
     return tmp_path
 
@@ -36,7 +41,7 @@ def test_benchmark_tenants_have_the_right_cache_mode_and_no_quota(project: Path)
     assert keys["POSTGRES_PASSWORD"] == "keep-me"
 
     for relative_path in TENANT_FILES:
-        # The committed files may already hold the benchmark tenants; other tenants must survive.
+        # The tenants that were there before must survive.
         store = load_tenants(project / relative_path)
         assert store.get("local_dev") is not None
         for tenant_id, cache_mode, key_name in (

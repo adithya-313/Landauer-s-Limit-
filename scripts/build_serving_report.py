@@ -207,6 +207,26 @@ def curve_table(points: dict[float, Optional[Point]]) -> list[str]:
     return table(["Rate sent/s", *columns, "Failed"], rows)
 
 
+def unsteady_repetitions(rates: dict[float, Optional[Point]]) -> list[str]:
+    """
+    Finds repetitions in which the engine itself was much slower or faster than in the others.
+
+    The time between two tokens hardly depends on the arrival times, so all repetitions of a rate
+    should agree. If one differs by more than 25% from the middle one, the computer was in another
+    state, for example on battery. This happened on 2026-12-27: 11 ms instead of 7 ms per token.
+    """
+    texts = []
+    for rate, point in rates.items():
+        values = [run.result["itl_p50_ms"] for run in point.runs] if point is not None else []
+        if not values or any(value is None for value in values):
+            continue
+        middle = sorted(values)[len(values) // 2]
+        for repetition, value in enumerate(values, start=1):
+            if abs(value - middle) > 0.25 * middle:
+                texts.append(f"rate {rate:g}, repetition {repetition}: {value:.1f} ms, usually {middle:.1f} ms")
+    return texts
+
+
 def variance_row(rate: float, path: str, point: Point) -> list[str]:
     """How much the repetitions of one point differ, as a percentage of the average."""
     texts = []
@@ -445,6 +465,11 @@ def build(
         lines += [f"**{name}**", "", *table(
             ["Rate/s", "Path", "Requests/s", "Goodput premium", "TTFT p95", "ITL p95", "Total p95"], rows
         )]
+        unsteady = [
+            f"- {path}, {text}" for path in PATHS for text in unsteady_repetitions(by_path[path])
+        ]
+        if unsteady:
+            lines += ["The computer was not in the same state all the time. Median ITL:", "", *unsteady, ""]
 
     lines += worked_example(runs[0], slo)
     lines += [

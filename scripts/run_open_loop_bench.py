@@ -45,6 +45,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Optional
 from urllib.parse import quote
@@ -88,6 +89,9 @@ TOOL_ENDS_LINE = "Serving Benchmark Result"
 POWER_COMMAND = ["nvidia-smi", "--query-gpu=power.draw", "--format=csv", "-l", "1"]
 
 ENGINE_CONTAINER = "landauer_bench_engine"
+CLIENT_CONTAINER = "landauer_bench_client"
+# A single run takes a few minutes. After this long the tool or Docker is stuck.
+TOOL_TIMEOUT_SECONDS = 3600.0
 # The first start downloads the model, 1 to 2 GB, possibly over a phone hotspot.
 ENGINE_START_SECONDS = 3600
 
@@ -100,6 +104,10 @@ SERVER_LOG_DIR = REPO_ROOT / "runs" / "server_logs"
 
 class BenchmarkError(RuntimeError):
     """A problem that makes a result wrong or impossible. The message says what to do."""
+
+
+class DockerDownError(BenchmarkError):
+    """Docker itself does not answer, so no engine can be measured any more."""
 
 
 @dataclass
@@ -162,9 +170,23 @@ def read_gpu_load() -> float:
         raise BenchmarkError(f"Cannot read the GPU load with nvidia-smi: {exc}") from exc
 
 
+def is_on_battery() -> bool:
+    """Returns True if this is a Windows laptop without its charger. Unknown counts as False."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    # Windows fills 12 bytes. The first one is 0 on battery, 1 with charger and 255 if unknown.
+    status = ctypes.create_string_buffer(12)
+    has_answer = ctypes.windll.kernel32.GetSystemPowerStatus(status)
+    return bool(has_answer) and status.raw[0] == 0
+
+
 def wait_for_idle_gpu(session: Session) -> None:
     """
-    Waits until the GPU load was low for 3 readings in a row, one second apart.
+    Waits until the charger is in and the GPU load was low for 3 readings in a row, one second apart.
+
+    On battery the GPU gets much less power, so every number would describe the battery mode.
 
     A single low reading is not enough: a game or the previous run can pause for a moment.
     Raises BenchmarkError if this does not happen in time.
@@ -176,8 +198,12 @@ def wait_for_idle_gpu(session: Session) -> None:
     calm_readings = 0
     while calm_readings < 3:
         load = read_gpu_load()
-        calm_readings = calm_readings + 1 if load <= method.idle_gpu_percent else 0
+        on_battery = is_on_battery()
+        is_calm = load <= method.idle_gpu_percent and not on_battery
+        calm_readings = calm_readings + 1 if is_calm else 0
         if time.monotonic() > deadline:
+            if on_battery:
+                raise BenchmarkError("The laptop runs on battery. Plug in the charger.")
             raise BenchmarkError(
                 f"The GPU is still busy ({load:.0f}%). Close games, browsers with video and other "
                 "AI programs, then start this again."
@@ -204,6 +230,58 @@ def read_other_containers() -> Optional[dict[str, float]]:
     except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return None
     return {"containers": len(loads), "cpu_percent": round(sum(loads), 1)}
+
+
+def check_docker_answers() -> None:
+    """Raises DockerDownError if Docker does not answer within a minute."""
+    try:
+        done = subprocess.run(["docker", "info"], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise DockerDownError(f"Docker does not answer: {exc}") from exc
+    if done.returncode != 0:
+        raise DockerDownError("Docker does not answer. Restart Docker Desktop.")
+
+
+def check_free_memory(session: Session, configuration: Configuration) -> None:
+    """
+    Raises BenchmarkError if Docker does not have enough free memory for our containers.
+
+    All projects share Docker's memory. If we fill it, their containers stop working too. The
+    number comes from inside a container, because only there Docker's own memory is visible.
+
+    Example: vLLM needs 3.5 GB and the load generator 1.5 GB. With 4.2 GB free this stops here.
+    """
+    if session.local_client is not None:
+        return
+    client = session.config.client
+    needed_gb = client.client_memory_gb
+    if configuration.server_args:
+        needed_gb += client.engine_memory_gb
+    command = ["docker", "run", "--rm", "--entrypoint", "cat", client.image, "/proc/meminfo"]
+    try:
+        output = subprocess.run(command, capture_output=True, text=True, timeout=120, check=True).stdout
+        line = next(line for line in output.splitlines() if line.startswith("MemAvailable:"))
+        free_gb = int(line.split()[1]) / 1024 / 1024  # the file counts in kB
+    except (OSError, subprocess.SubprocessError, StopIteration, ValueError) as exc:
+        raise BenchmarkError(f"Cannot read Docker's free memory: {exc}") from exc
+    print(f"Docker has {free_gb:.1f} GB free, {needed_gb:.1f} GB are needed.", flush=True)
+    if free_gb < needed_gb:
+        raise BenchmarkError(
+            f"Not enough memory: Docker has {free_gb:.1f} GB free, {needed_gb:.1f} GB are needed. "
+            "Pause other containers, or raise the memory in %USERPROFILE%\\.wslconfig."
+        )
+
+
+def memory_arguments(memory_gb: float, swap_gb: float) -> list[str]:
+    """
+    Returns the Docker options that cap the memory of one container.
+
+    Docker counts "--memory-swap" as memory and swap together. Example: 3.5 GB memory and 2 GB swap
+    are "--memory 3584m --memory-swap 5632m". A container that needs more is stopped.
+    """
+    memory_mb = round(memory_gb * 1024)
+    total_mb = memory_mb + round(swap_gb * 1024)
+    return ["--memory", f"{memory_mb}m", "--memory-swap", f"{total_mb}m"]
 
 
 def check_code_is_committed(session: Session) -> None:
@@ -244,6 +322,7 @@ def start_engine(session: Session, configuration: Configuration) -> None:
     stop_engine()
     command = [
         "docker", "run", "-d", "--name", ENGINE_CONTAINER, "--gpus", "all", "-p", f"{client.engine_port}:8000",
+        *memory_arguments(client.engine_memory_gb, client.engine_swap_gb),
         "-e", "VLLM_WSL2_ENABLE_PIN_MEMORY=1",
         "-v", f"{client.model_volume}:/root/.cache/huggingface",
         client.engine_image, *configuration.server_args,
@@ -271,12 +350,25 @@ def start_engine(session: Session, configuration: Configuration) -> None:
     log = subprocess.run(
         ["docker", "logs", "--tail", "30", ENGINE_CONTAINER], capture_output=True, text=True
     )
-    raise BenchmarkError(f"vLLM did not start. End of its log:\n{log.stdout}{log.stderr}")
+    out_of_memory = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.OOMKilled}}", ENGINE_CONTAINER],
+        capture_output=True, text=True,
+    ).stdout.strip() == "true"
+    reason = "It needed more than engine_memory_gb. " if out_of_memory else ""
+    raise BenchmarkError(f"vLLM did not start. {reason}End of its log:\n{log.stdout}{log.stderr}")
 
 
 def stop_engine() -> None:
     """Removes our vLLM container. Does nothing if there is none."""
-    subprocess.run(["docker", "rm", "-f", ENGINE_CONTAINER], capture_output=True)
+    remove_container(ENGINE_CONTAINER)
+
+
+def remove_container(name: str) -> None:
+    """Removes one of our containers by name. If Docker is stuck, it gives up after a minute."""
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        print(f"Docker did not remove {name} within a minute.", flush=True)
 
 
 def verify_container_files(model_id: str) -> None:
@@ -354,7 +446,8 @@ def client_command(session: Session, spec: RunSpec, run_id: str, output_dir: Pat
         return [session.local_client, *arguments, *paths]
     client = session.config.client
     return [
-        "docker", "run", "--rm", "--network", client.network,
+        "docker", "run", "--rm", "--name", CLIENT_CONTAINER, "--network", client.network,
+        *memory_arguments(client.client_memory_gb, swap_gb=0),
         "--add-host", "host.docker.internal:host-gateway",
         "-e", "OPENAI_API_KEY", "-e", "PYTHONUNBUFFERED=1",
         "-v", f"{client.model_volume}:/root/.cache/huggingface",
@@ -398,7 +491,7 @@ def run_tool(session: Session, spec: RunSpec, run_id: str, power_log: PowerLog) 
     Runs the tool once and returns its raw result.
 
     It reads what the tool prints while it runs, to start and stop the power log at the right
-    moments. Raises BenchmarkError with the last lines if the tool fails.
+    moments. Raises BenchmarkError with the last lines if the tool fails or never ends.
     """
     environment = dict(os.environ)
     environment["PYTHONUNBUFFERED"] = "1"
@@ -408,11 +501,16 @@ def run_tool(session: Session, spec: RunSpec, run_id: str, power_log: PowerLog) 
     with tempfile.TemporaryDirectory(dir=spec.folder, ignore_cleanup_errors=True) as output_dir:
         command = client_command(session, spec, run_id, Path(output_dir))
         last_lines: deque[str] = deque(maxlen=25)
+        if session.local_client is None:
+            remove_container(CLIENT_CONTAINER)  # left over if Docker crashed in an earlier run
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=environment,
             text=True, encoding="utf-8", errors="replace",
         )
         assert process.stdout is not None
+        # Reading the output below waits for as long as the tool lives. The timer ends it if it hangs.
+        watchdog = threading.Timer(TOOL_TIMEOUT_SECONDS, process.kill)
+        watchdog.start()
         try:
             for line in process.stdout:
                 last_lines.append(line)
@@ -422,6 +520,7 @@ def run_tool(session: Session, spec: RunSpec, run_id: str, power_log: PowerLog) 
                     power_log.stop()
             exit_code = process.wait()
         finally:
+            watchdog.cancel()
             power_log.stop()
             if process.poll() is None:
                 process.kill()
@@ -627,6 +726,8 @@ def measure_all(session: Session, runs: list[RunSpec]) -> None:
         try:
             result = measure(session, spec)
         except BenchmarkError as exc:
+            if session.local_client is None:
+                check_docker_answers()
             print(f"Run {number} failed and is tried once more: {exc}", flush=True)
             time.sleep(RETRY_PAUSE_SECONDS)
             result = measure(session, spec)
@@ -648,6 +749,7 @@ def command_run(session: Session, name: str) -> None:
         if not starts_server:
             manifests.verify_engine_model(configuration.engine)
     build_client_image(session)
+    check_free_memory(session, configuration)
     try:
         if starts_server:
             start_engine(session, configuration)
@@ -779,7 +881,8 @@ def command_all(session: Session) -> None:
     Measures everything in the configured order and starts and stops every server itself.
 
     A configuration that fails does not stop the others. Its error is shown again at the end, and
-    the next call of this command continues where it failed.
+    the next call of this command continues where it failed. Only if Docker itself stops answering,
+    it ends at once: trying the next engine could make things worse for the other projects.
     """
     keep_computer_awake()
     servers = {
@@ -802,6 +905,8 @@ def command_all(session: Session) -> None:
         except Exception as exc:  # Whatever went wrong here, the other engines can still be measured.
             problems.append(f"{name}: {type(exc).__name__}: {exc}")
             print(f"{name} stopped: {exc}", flush=True)
+            if session.local_client is None:
+                check_docker_answers()
     command_status(session)
     if problems:
         raise BenchmarkError("Not everything was measured:\n" + "\n".join(problems))
