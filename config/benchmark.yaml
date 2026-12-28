@@ -34,6 +34,16 @@ client:
   engine_image: "vllm/vllm-openai:latest@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
   # Where our own vLLM server listens. deploy/gateway-config/config.yaml must have the same port.
   engine_port: 8011
+  # The most memory our two containers may use, in GB. Docker shares one memory with every other
+  # project on the computer. On 2026-12-27 vLLM filled all of it twice, and Docker stopped answering
+  # for all projects. With these limits only our own container is stopped if it needs too much.
+  # The benchmark refuses to start if the memory for its containers is not free. The load generator
+  # needed 1.2 GB when measured. The value for vLLM is an estimate: raise it if vLLM is stopped
+  # with "out of memory", and give Docker more memory in %USERPROFILE%\.wslconfig.
+  engine_memory_gb: 3.5
+  client_memory_gb: 1.5
+  # vLLM may also move this much unused data to the disk. Its start-up leaves a lot of it behind.
+  engine_swap_gb: 2.0
   # The Docker network of our stack. In it the gateway is reachable as http://gateway:8080.
   network: landauer_default
   # A Docker volume that keeps downloaded models and the tokenizer.

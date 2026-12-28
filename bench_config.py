@@ -62,6 +62,9 @@ class Client(StrictModel):
     image: str
     engine_image: str
     engine_port: int = Field(..., gt=0, lt=65536)
+    engine_memory_gb: float = Field(..., gt=0)
+    client_memory_gb: float = Field(..., gt=0)
+    engine_swap_gb: float = Field(..., ge=0)
     network: str
     model_volume: str
     tokenizer: str

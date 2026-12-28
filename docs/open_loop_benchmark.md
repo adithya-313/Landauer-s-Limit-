@@ -65,6 +65,9 @@ python scripts/run_open_loop_bench.py all
 - **Other programs.** Containers of other projects may keep running. Every manifest stores how busy
   they were, and the report shows it.
 
+- **Memory.** Docker needs about 8 GB in total (`%USERPROFILE%\.wslconfig`). Our containers have a hard
+  limit, and nothing starts if that much is not free. Otherwise vLLM can stop every other project.
+- **Charger.** Nothing is measured on battery, because the GPU is much slower then.
 - **Two paths.** Every rate is measured straight to the engine and through the gateway, with the same
   prompts at the same moments. The difference is what the gateway costs.
 - **Hidden errors.** If an engine breaks during an answer, the gateway writes the error into the
