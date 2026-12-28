@@ -1,12 +1,14 @@
 """
 scripts/add_benchmark_tenants.py
 ================================
-Creates the two tenants that benchmark traffic uses, so it never mixes with real tenants.
+Creates the three tenants that benchmark traffic uses, so it never mixes with real tenants.
 
 - "benchmark": the cache is off, so every answer is really written by an engine.
-- "benchmark_cache": the cache is on. Only the scenario that measures the cache uses it.
+- "benchmark_cache": the cache is on. Used by the scenario that measures the cache, and by the
+  orchestrator when it is compared with Locust.
+- "benchmark_locust": the cache is on. Only locustfile.py uses it.
 
-Both are premium and have no token or spending limit, so a quota can never stop a benchmark. The
+All are premium and have no token or spending limit, so a quota can never stop a benchmark. The
 Grafana tenant dashboard hides every tenant whose ID starts with "benchmark".
 
 What it changes: it adds the tenants (only a hash of each key) to both tenants.yaml files, and
@@ -38,6 +40,7 @@ TENANT_FILES = (Path("tenants.yaml"), Path("deploy/gateway-config/tenants.yaml")
 BENCHMARK_TENANTS = {
     "benchmark": ("off", "LANDAUER_BENCH_API_KEY"),
     "benchmark_cache": ("isolated", "LANDAUER_BENCH_CACHE_API_KEY"),
+    "benchmark_locust": ("isolated", "LANDAUER_LOCUST_API_KEY"),
 }
 
 
