@@ -1,4 +1,8 @@
 tenants:
+  - tenant_id: benchmark_locust
+    tier: premium
+    cache_mode: "isolated"
+    key_sha256: 71c377c8c7e35d895cb0d0fbd756d9dd0033ea77f677af239540bcb75a5555b1
   - tenant_id: benchmark_cache
     tier: premium
     cache_mode: "isolated"
