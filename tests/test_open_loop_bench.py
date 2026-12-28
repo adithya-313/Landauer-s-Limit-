@@ -549,7 +549,7 @@ def test_report_refuses_mixed_conditions(finished: bench.Session) -> None:
 
 def test_report_names_a_repetition_in_another_laptop_state(finished: bench.Session) -> None:
     """One repetition with 16 ms instead of 10 ms per token is listed, and steady ones are not."""
-    assert "not in the same state" not in _build(finished)[0]
+    assert "very different median ITL" not in _build(finished)[0]
     folder = run_folder(finished.results_dir, "ollama_q4", "direct", 1.0, 1)
     records = [json.loads(line) for line in (folder / "requests.jsonl").read_text().splitlines()]
     for record in records:
@@ -585,6 +585,53 @@ def test_a_gateway_faster_than_the_engine_needs_an_explanation(finished: bench.S
     (finished.results_dir / "anomalies.yaml").write_text(lines, encoding="utf-8")
     text, _, unexplained = _build(finished)
     assert unexplained == [] and text.count("Paths were swapped.") == 4
+
+
+def test_findings_are_copied_into_the_report(finished: bench.Session) -> None:
+    """Without the file there is no empty section."""
+    assert "What we learned" not in _build(finished)[0]
+    (finished.results_dir / "findings.md").write_text("The gateway is slow.\n", encoding="utf-8")
+    assert "## What we learned\n\nThe gateway is slow.\n\n## Overview" in _build(finished)[0]
+
+
+def test_published_report_follows_from_the_committed_runs() -> None:
+    """
+    Builds serving_report.md again from the raw data of all runs and compares it with the committed
+    file. Also covers: every run has a manifest, every measured point has three repetitions with an
+    interval, and every point where the gateway looked faster has an explanation.
+    """
+    results_dir = report.REPO_ROOT / "bench_results"
+    config = load_benchmark_config()
+    text, summary, unexplained = report.build(config, load_slo(), results_dir)
+    assert text == (report.REPO_ROOT / "serving_report.md").read_text(encoding="utf-8")
+    assert summary == json.loads((results_dir / "summary.json").read_text(encoding="utf-8"))
+    assert unexplained == []
+
+    results = {path.parent for path in results_dir.rglob("result.json")}
+    assert results == {path.parent for path in results_dir.rglob("manifest.json")}
+    measured = {name for name, entry in config.configurations.items() if entry.not_run is None}
+    assert set(summary["configurations"]) == measured
+    for by_path in summary["configurations"].values():
+        for rates in by_path.values():
+            assert len(rates) == len(config.methodology.capacity_fractions)
+            for point in rates.values():
+                assert all(spread["half_width"] is not None for spread in point.values())
+
+
+def test_one_published_goodput_by_hand() -> None:
+    """Counts the good requests of one real run without using our own functions."""
+    folder = report.REPO_ROOT / "bench_results/vllm_int8/gateway/rate_18.3/rep_1"
+    good = 0
+    for line in (folder / "requests.jsonl").read_text(encoding="utf-8").splitlines():
+        request = json.loads(line)
+        average = sum(request["itl_ms"]) / max(1, request["output_tokens"] - 1)
+        if request["error"] is None and request["ttft_ms"] <= 1000 and average <= 100:
+            good += 1
+    result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
+    assert 0 < good < 198
+    assert result["goodput_premium"] == pytest.approx(good / result["duration_s"])
+    # No request of this run failed in secret, so the benchmark tool must agree.
+    assert result["tool_goodput"] == pytest.approx(result["goodput_premium"], rel=0.01)
 
 
 def test_cache_scenario_uses_its_own_tenant(

@@ -14,6 +14,9 @@ because the gateway can only add work. Write it into bench_results/anomalies.yam
 that this program prints:
     "vllm_awq 1.25 ttft": "Explanation of what was investigated and found."
 
+What the numbers mean is written by a person in bench_results/findings.md. It is copied into the
+report. After new measurements, check that every sentence in it is still true.
+
 Usage: python scripts/build_serving_report.py            writes both files
        python scripts/build_serving_report.py --check    only checks that they are up to date
 Next file to read: open_loop_results.py, for how each number is calculated.
@@ -209,11 +212,12 @@ def curve_table(points: dict[float, Optional[Point]]) -> list[str]:
 
 def unsteady_repetitions(rates: dict[float, Optional[Point]]) -> list[str]:
     """
-    Finds repetitions in which the engine itself was much slower or faster than in the others.
+    Finds repetitions in which the time per token was much higher or lower than in the others.
 
-    The time between two tokens hardly depends on the arrival times, so all repetitions of a rate
-    should agree. If one differs by more than 25% from the middle one, the computer was in another
-    state, for example on battery. This happened on 2026-12-27: 11 ms instead of 7 ms per token.
+    More than 25% away from the middle one has two possible reasons. At a low rate the computer was
+    in another state, for example on battery: on 2026-12-27 it was 11 ms instead of 7 ms. Near its
+    capacity, an engine that works on many requests at once gets slower the more there are, and
+    their number changes with the random arrival times.
     """
     texts = []
     for rate, point in rates.items():
@@ -301,7 +305,7 @@ def overhead_section(
         "",
         "The gateway path minus the direct path, for the same prompts sent at the same moments.",
         "Each value is the middle difference of all prompts, averaged over the repetitions.",
-        "Near and above capacity, the waiting line hides the small cost of the gateway.",
+        "At high rates it also contains the time spent waiting in line, which changes from run to run.",
         "",
     ]
     rows, notes, unexplained = [], [], []
@@ -368,7 +372,7 @@ def build(
         "each simulated user waits for an answer first, so a slow engine gets less work. The two",
         "answer different questions. This report does not replace that one.",
         "",
-        f"- GPU: {runs[0].manifest['gpu_name'] or 'none'}. Measured {days[0]} to {days[-1]}, "
+        f"- GPU: {runs[0].manifest['gpu_name'] or 'none'}. Measured {' to '.join(sorted({days[0], days[-1]}))}, "
         f"code {', '.join(commits)}.",
         background_text(runs),
         f"- Tool: `vllm bench serve`, Poisson arrivals, {len(method.seeds)} repetitions with the "
@@ -381,9 +385,11 @@ def build(
         "from the same runs.",
         "- `±` is the 95% confidence interval over the repetitions.",
         "",
-        "## Overview",
-        "",
     ]
+    findings_file = results_dir / "findings.md"
+    if findings_file.is_file():
+        lines += ["## What we learned", "", findings_file.read_text(encoding="utf-8").strip(), ""]
+    lines += ["## Overview", ""]
 
     overview = []
     for name, configuration in config.configurations.items():
@@ -469,7 +475,11 @@ def build(
             f"- {path}, {text}" for path in PATHS for text in unsteady_repetitions(by_path[path])
         ]
         if unsteady:
-            lines += ["The computer was not in the same state all the time. Median ITL:", "", *unsteady, ""]
+            lines += [
+                "Repetitions with a very different median ITL. At a low rate this would mean that the",
+                "computer was in another state. Near capacity it also depends on how many requests",
+                "were open at once.", "", *unsteady, "",
+            ]
 
     lines += worked_example(runs[0], slo)
     lines += [

@@ -76,3 +76,6 @@ python scripts/run_open_loop_bench.py all
   hides them. The performance and SLA dashboards show all traffic, so a benchmark is visible there.
 - **Changing the method.** Runs with different versions of the two config files cannot be mixed. The
   report refuses them. Delete `bench_results/` of the old method first, or keep it on another branch.
+- **Checking a manifest on Linux.** `scripts/verify_run_manifest.py` reports other hashes for the settings
+  files of runs made on Windows, because Git stores these text files with other line ends there. The
+  result files are stored byte for byte and match on both.
