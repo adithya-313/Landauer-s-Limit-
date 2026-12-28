@@ -1,2 +1,4 @@
 archive/** -text
 report.md text eol=lf
+bench_results/** -text
+bench_data/*.jsonl text eol=lf

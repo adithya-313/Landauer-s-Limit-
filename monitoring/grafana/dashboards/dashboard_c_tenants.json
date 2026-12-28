@@ -24,7 +24,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id)(increase(landauer_tenant_tokens_total{tenant_id=~\"$tenant\"}[$__range]))",
+          "expr": "sum by (tenant_id)(increase(landauer_tenant_tokens_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[$__range]))",
           "legendFormat": "{{tenant_id}}",
           "refId": "A",
           "instant": true,
@@ -78,7 +78,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id, currency)(increase(landauer_tenant_energy_cost_total{tenant_id=~\"$tenant\"}[$__range]))",
+          "expr": "sum by (tenant_id, currency)(increase(landauer_tenant_energy_cost_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[$__range]))",
           "legendFormat": "{{tenant_id}} ({{currency}})",
           "refId": "A",
           "instant": true,
@@ -132,7 +132,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id)(increase(landauer_quota_refusals_total{tenant_id=~\"$tenant\"}[$__range]))",
+          "expr": "sum by (tenant_id)(increase(landauer_quota_refusals_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[$__range]))",
           "legendFormat": "{{tenant_id}}",
           "refId": "A",
           "instant": true,
@@ -198,7 +198,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id)(rate(landauer_tenant_tokens_total{tenant_id=~\"$tenant\"}[5m])) * 60",
+          "expr": "sum by (tenant_id)(rate(landauer_tenant_tokens_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[5m])) * 60",
           "legendFormat": "{{tenant_id}}",
           "refId": "A"
         }
@@ -249,7 +249,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id, reason)(increase(landauer_quota_refusals_total{tenant_id=~\"$tenant\"}[5m]))",
+          "expr": "sum by (tenant_id, reason)(increase(landauer_quota_refusals_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[5m]))",
           "legendFormat": "{{tenant_id}}: {{reason}}",
           "refId": "A"
         }
@@ -301,7 +301,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (kind)(rate(landauer_tenant_tokens_total{tenant_id=~\"$tenant\"}[5m])) * 60",
+          "expr": "sum by (kind)(rate(landauer_tenant_tokens_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[5m])) * 60",
           "legendFormat": "{{kind}}",
           "refId": "A"
         }
@@ -352,7 +352,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (tenant_id, currency)(rate(landauer_tenant_energy_cost_total{tenant_id=~\"$tenant\"}[15m])) * 3600",
+          "expr": "sum by (tenant_id, currency)(rate(landauer_tenant_energy_cost_total{tenant_id=~\"$tenant\",tenant_id!~\"benchmark.*\"}[15m])) * 3600",
           "legendFormat": "{{tenant_id}} ({{currency}})",
           "refId": "A"
         }
@@ -406,9 +406,9 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(landauer_tenant_tokens_total, tenant_id)",
+        "definition": "label_values(landauer_tenant_tokens_total{tenant_id!~\"benchmark.*\"}, tenant_id)",
         "query": {
-          "query": "label_values(landauer_tenant_tokens_total, tenant_id)",
+          "query": "label_values(landauer_tenant_tokens_total{tenant_id!~\"benchmark.*\"}, tenant_id)",
           "refId": "tenants"
         },
         "refresh": 2,

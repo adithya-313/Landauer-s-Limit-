@@ -1,0 +1,16 @@
+# The load generator of the open-loop benchmark (scripts/run_open_loop_bench.py builds this itself).
+#
+# The official vLLM image contains the command "vllm bench serve", but not the packages it needs:
+# it stops with "Please install vllm[bench]". This image adds exactly those packages.
+# To use a newer vLLM: change the digest here and engine_image in config/benchmark.yaml together,
+# and compare the versions below with the "bench" list in vLLM's setup.py.
+
+FROM vllm/vllm-openai:latest@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e
+
+RUN pip install --no-cache-dir \
+    pandas==3.1.2 \
+    matplotlib==3.11.2 \
+    seaborn==0.13.2 \
+    datasets==5.2.0 \
+    scipy==1.18.1 \
+    plotly==7.3.0

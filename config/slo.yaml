@@ -1,0 +1,29 @@
+# config/slo.yaml - the latency promises ("service level objectives", SLOs) for each tenant tier.
+#
+# Goodput counts only the requests that met BOTH numbers of a tier, so these limits decide every
+# goodput result. They are declared before any benchmark runs. Changing them after seeing results
+# would mean choosing the winner first.
+#
+# To change a number: edit it here, raise "version", and measure again. Every run manifest stores
+# the version, so old and new results can never be mixed up. The Phase 8 TTFT limits also appear
+# in monitoring/grafana/dashboards/dashboard_b_sla.json and generate_report.py;
+# tests/test_slo.py fails if they stop matching.
+
+version: "1"
+declared_on: "2026-12-27"
+
+tiers:
+  premium:
+    # Time to first token: how long the user looks at an empty answer. Phase 8 target.
+    ttft_ms: 1000
+    # Average time between the later tokens of one answer. See itl_policy below.
+    itl_ms: 100
+  free:
+    ttft_ms: 3000
+    itl_ms: 200
+
+itl_policy: >-
+  Policy decision, not a measurement. Free uses 200 ms per token, the limit that the MLPerf
+  Inference server test sets for Llama 2 70B: about 5 tokens per second, close to reading speed.
+  Premium is twice as fast, 100 ms or 10 tokens per second, so the text stays ahead of the reader.
+  MLPerf's stricter "interactive" limit of 40 ms is meant for data center GPUs, not a 6 GB laptop.

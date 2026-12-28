@@ -23,6 +23,8 @@ from typing import AsyncIterator, Dict, Any
 
 import httpx
 
+from .base import OPENAI_SETTING_NAMES, copy_client_settings
+
 logger = logging.getLogger("ColabAdapter")
 
 # Default Ngrok tunnel URL (should be overridden via env var or config).
@@ -71,6 +73,7 @@ class ColabAdapter:
             "messages": [{"role": "user", "content": prompt}],
             "stream": True,
         }
+        copy_client_settings(payload, kwargs.get("engine_options"), OPENAI_SETTING_NAMES)
 
         last_exception = None
 

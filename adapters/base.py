@@ -9,7 +9,54 @@ engines uniformly regardless of their internal transport mechanism.
 """
 
 from abc import ABC, abstractmethod
-from typing import AsyncIterator, Dict, Any
+from typing import AsyncIterator, Dict, Any, Optional
+
+
+def join_text_parts(content: Any) -> Any:
+    """
+    Turns the list form of a chat message into plain text.
+
+    OpenAI allows two forms of "content": a text, or a list of parts such as
+    [{"type": "text", "text": "Hi"}]. `vllm bench serve` sends the list form. The guardrail, the
+    cache and the engines here work with plain text, so the parts are joined.
+
+    Anything that is not a pure text list is returned unchanged. The caller checks for a string
+    afterwards, so a picture is refused with a clear error and never silently dropped.
+    """
+    if not isinstance(content, list) or not content:
+        return content
+    texts = []
+    for part in content:
+        is_text = isinstance(part, dict) and part.get("type") == "text"
+        if not is_text or not isinstance(part.get("text"), str):
+            return content
+        texts.append(part["text"])
+    return "".join(texts)
+
+
+def copy_client_settings(
+    payload: Dict[str, Any], engine_options: Optional[Dict[str, Any]], names: Dict[str, str]
+) -> None:
+    """
+    Adds the settings that the client chose to the request we are about to send to an engine.
+
+    Engines use different names for the same setting, so `names` translates them. Example:
+    engine_options {"max_tokens": 50} with names {"max_tokens": "num_predict"} adds
+    {"num_predict": 50} to payload. A setting that the client did not choose is not added, so
+    the engine keeps its own default.
+
+    To pass on one more setting: collect it in gateway.engine_options_from() and add its name to
+    the `names` of every adapter.
+    """
+    if not engine_options:
+        return
+    for our_name, engine_name in names.items():
+        if our_name in engine_options:
+            payload[engine_name] = engine_options[our_name]
+
+
+# vLLM (local and on Colab) uses the OpenAI names, which are the same as ours.
+OPENAI_SETTING_NAMES = {"max_tokens": "max_tokens", "temperature": "temperature"}
 
 
 class BaseEngineAdapter(ABC):

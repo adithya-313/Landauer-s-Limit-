@@ -1,0 +1,16 @@
+# Explanations for points where the gateway path looked faster than the direct path.
+# scripts/build_serving_report.py asks for one entry per point and copies it into the report.
+"ollama_q4 0.996 total": >-
+  Investigated: only repetition 1 is negative (-62 ms), the other two are +17 and +22 ms. At this
+  rate many requests wait in line, and the same prompt takes up to 1.8 s more or less from one run
+  to the next. For prompts that did not have to wait, the gateway adds 14 to 28 ms to the first
+  token. So this is the waiting line and not a faster gateway.
+"custom_4bit 0.156 total": >-
+  Investigated: the repetitions give -237, +124 and -93 ms, while single prompts differ by -16 to +32
+  s between the two runs. An answer takes about 25 s here, and up to half of the prompts got an
+  answer of another length, because this engine works on several requests at once and rounds
+  differently depending on the mix. A cost of some milliseconds cannot be seen in this.
+"custom_4bit 0.209 ttft": >-
+  Investigated: the repetitions give -106, +73 and +20 ms. This rate is the capacity of the engine,
+  so most of the time to the first token is waiting in line (p95 about 9 s), which changes between
+  runs far more than the gateway's cost.

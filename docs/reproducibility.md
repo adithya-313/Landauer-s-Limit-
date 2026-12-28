@@ -89,6 +89,8 @@ Database schema versioning is managed via Alembic under `migrations/`.
   The gateway reads them at startup when `LANDAUER_TENANT_SOURCE=postgres`.
 - **Trace link**: `0005_add_trace_id_to_telemetry_events.py` adds the optional column `trace_id` to
   `telemetry_events`. `NULL` means the request has no trace in Jaeger.
+- **Open-loop results**: `0006_add_open_loop_results_table.py` creates `open_loop_results`, one row per run
+  of the open-loop benchmark. Each row points to its row in `run_manifests`. See `docs/open_loop_benchmark.md`.
 - **Parity verification**: `scripts/check_schema_parity.py` ensures that a fresh database initialized
   from `db/init/001_schema.sql` matches the schema produced by running `alembic upgrade head`
   from scratch. CI runs this check on every pull request.
@@ -127,7 +129,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `finished_at` | `str (ISO-8601 UTC)` | Benchmark completion timestamp. |
 | `engine` | `str` | Inference engine key (e.g. llamacpp_local, vllm_local). |
 | `quantization` | `str` | Quantization format specification (e.g. q4, awq). |
-| `concurrency` | `int` | Number of concurrent simulated client requests. |
+| `concurrency` | `int` | Number of concurrent simulated client requests. 0 for open-loop runs, which have no limit. |
 | `duration_seconds` | `int` | Target benchmark duration in seconds. |
 | `injected_failure` | `str | None` | Active failure injection scenario name, if any. |
 | `git_commit` | `str` | Exact 40-character Git SHA at time of benchmark run. |
@@ -138,7 +140,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `engine_model` | `dict` | Model metadata entry from models/manifest.yaml for the active engine. |
 | `model_revisions` | `dict[str, str]` | Pinned model repository revisions (git commit SHAs). |
 | `routing_rule_set_version` | `str` | Active routing rule set version string from config.yaml. |
-| `slo_version` | `str` | Active service level objective policy version from config.yaml. |
+| `slo_version` | `str` | Active service level objective policy version from config/slo.yaml. |
 | `version_notes` | `str` | Reproducibility notes and assumptions recorded for this run. |
 | `gpu_name` | `str | None` | GPU hardware name reported by nvidia-smi. |
 | `gpu_driver` | `str | None` | GPU driver version string reported by nvidia-smi. |
@@ -154,6 +156,7 @@ This target runs `scripts/reproduce_report.py`, which:
 | `Qwen/Qwen2.5-1.5B-Instruct` | `huggingface` | `fp16` | Yes | Source fp16 weights and tokenizer from Hugging Face Hub |
 | `Qwen/Qwen2.5-1.5B-Instruct-AWQ` | `huggingface` | `awq-int4` | No | The hashes came from the Hugging Face API, not local files, because the model only ran inside Docker. |
 | `custom_runtime` | `huggingface` | `bnb-4bit-on-load` | Yes | The 4-bit weights are produced in memory so the source files are what get checksummed. |
+| `neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8` | `huggingface` | `w8a8-int8` | No | Qwen2, not Qwen2.5 (see quantization_matrix.md). Weights hash from the Hugging Face API; the small files are pinned by the revision. |
 | `ollama/qwen2.5:1.5b` | `ollama` | `Q4_K_M` | Yes | Ollama pulled image manifest and layer blobs from registry.ollama.ai |
 | `sentence-transformers/all-MiniLM-L6-v2` | `local_export` | `fp32` | Yes | The exported .onnx is verified against its sidecar. |
 

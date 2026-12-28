@@ -16,9 +16,11 @@ import asyncpg
 
 import model_manifest
 from model_manifest import verify_single_model_files
+from slo import load_slo
 
 ENGINE_MODEL_IDS: Dict[str, str] = {
     "vllm_local": "Qwen/Qwen2.5-1.5B-Instruct-AWQ",
+    "vllm_int8": "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8",
     "llamacpp_local": "ollama/qwen2.5:1.5b",
     "colab_cloud": "Qwen/Qwen2.5-1.5B-Instruct",
     "custom_runtime": "custom_runtime",
@@ -63,6 +65,7 @@ DEFAULT_CONFIG_FILES: List[str] = [
     "deploy/gateway-config/config.yaml",
     "deploy/gateway-config/tenants.yaml",
     "models/manifest.yaml",
+    "config/slo.yaml",
 ]
 
 
@@ -284,10 +287,8 @@ def build_manifest(
         "engine_model": engine_model,
         "model_revisions": model_revisions,
         "routing_rule_set_version": None,
-        "slo_version": None,
-        "version_notes": (
-            "routing rule set versions start in Phase 17; config/slo.yaml starts in Phase 14"
-        ),
+        "slo_version": load_slo().version,
+        "version_notes": "routing rule set versions start in Phase 17",
         "gpu_name": gpu_name,
         "gpu_driver": gpu_driver,
         "cuda_version": cuda_version,

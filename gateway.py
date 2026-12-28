@@ -30,12 +30,12 @@ import json
 import logging
 import os
 import time
-from typing import Any, AsyncIterator, List, Literal, Optional
+from typing import Annotated, Any, AsyncIterator, List, Literal, Optional
 import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 # The CPU Guardrail (Phase 3) — ONNX + FAISS prompt-injection detector.
 import guardrail as _guardrail_module
@@ -48,12 +48,13 @@ from tenant_cache import TenantSemanticCache
 _tenant_cache = TenantSemanticCache(_cache_instance)
 
 # The Multi-Engine Router (Phase 5) — dispatches to vLLM, llama.cpp, Colab, etc.
+from adapters.base import join_text_parts
 from adapters.router import EngineRouter
 from engine_config import default_config_path, load_engine_specs
 from request_queue import RequestQueue
 
 # Phase 7a — Admission control, GPU poller, circuit breaker.
-from admission_controller import admit_request
+from admission_controller import PREMIUM_QUEUE_SEMAPHORE, admit_request
 from gpu_monitor import poll_gpu_metrics
 from circuit_breaker import get_circuit_breaker
 
@@ -168,7 +169,8 @@ class Message(BaseModel):
         The text of this turn.
     """
     role: Literal["user", "assistant", "system"]
-    content: str
+    # Clients may also send a list of text parts. It is joined before the check for a string.
+    content: Annotated[str, BeforeValidator(join_text_parts)]
 
 
 class ChatCompletionRequest(BaseModel):
@@ -188,22 +190,96 @@ class ChatCompletionRequest(BaseModel):
         Sampling temperature (0-2). Optional, defaults to 1.0.
     max_tokens : int | None
         Maximum tokens to generate. Optional.
+    max_completion_tokens : int | None
+        OpenAI's newer name for max_tokens. It wins if a client sends both.
+    stream : bool | None
+        Only matters for answers from the cache, see cached_answer_response().
+    engine : str | None
+        This gateway's own field. Standard tools do not know it and use `model` instead,
+        see choose_engine().
     """
     model: str
     messages: List[Message]
     temperature: Optional[float] = Field(default=1.0, ge=0.0, le=2.0)
     max_tokens: Optional[int] = Field(default=None, ge=1)
+    max_completion_tokens: Optional[int] = Field(default=None, ge=1)
+    stream: Optional[bool] = None
     engine: Optional[str] = Field(
-        default="vllm_local",
+        default=None,
         description=(
             "Target engine: vllm_local, llamacpp_local, colab_cloud, "
-            "or custom_runtime.  Defaults to vllm_local."
+            "or custom_runtime. If left out, a model field that holds an engine ID is "
+            "used, otherwise vllm_local."
         ),
     )
     tier: Literal["free", "premium"] = Field(
         default="free",
         description="Priority tier for request execution."
     )
+
+
+def choose_engine(request_body: ChatCompletionRequest) -> str:
+    """
+    Decides which engine a request asks for.
+
+    Problem: tools written for the OpenAI API can only fill in "model", not our "engine" field.
+    So an engine ID may also be given as the model name. The order is:
+    1. "engine", if the client sent it.
+    2. "model", if it is exactly the ID of an engine in config.yaml, such as "llamacpp_local".
+    3. "vllm_local". Any other model name, such as "gpt-4", ends here, as it always did.
+
+    The list of engines is read for every request, because an admin can add one while running.
+    """
+    if request_body.engine:
+        return request_body.engine
+    if request_body.model in _router.adapters:
+        return request_body.model
+    return "vllm_local"
+
+
+def requested_token_limit(request_body: ChatCompletionRequest) -> Optional[int]:
+    """Returns the answer length the client asked for, or None if it did not ask."""
+    if request_body.max_completion_tokens is not None:
+        return request_body.max_completion_tokens
+    return request_body.max_tokens
+
+
+def engine_options_from(request_body: ChatCompletionRequest) -> dict[str, Any]:
+    """
+    Collects the settings that the client itself chose, to be passed on to the engine.
+
+    A setting the client left out is not included. The engine then keeps using its own default,
+    so requests without these fields behave as before.
+
+    Example: {"max_tokens": 128, "temperature": 0.0}, or {} if the client chose nothing.
+    """
+    options: dict[str, Any] = {}
+    token_limit = requested_token_limit(request_body)
+    if token_limit is not None:
+        options["max_tokens"] = token_limit
+    # The model fills in temperature 1.0 when it is missing, so its value alone cannot tell
+    # whether the client sent it. model_fields_set lists only the fields that were really sent.
+    if "temperature" in request_body.model_fields_set and request_body.temperature is not None:
+        options["temperature"] = request_body.temperature
+    return options
+
+
+def cached_answer_response(
+    cached_response: dict, headers: dict[str, str], wants_stream: bool
+) -> Response:
+    """
+    Sends an answer from the cache in the format the client asked for.
+
+    A client that sent "stream": true reads the answer as events ("data: ..." lines). Plain JSON
+    looks empty to it: `vllm bench serve` would record a cached answer as zero words in 0 ms.
+    So it gets the whole text as one event. Every other client gets JSON, as before.
+    """
+    if not wants_stream:
+        return JSONResponse(status_code=200, content=cached_response, headers=headers)
+    text = cached_response["choices"][0]["message"]["content"]
+    event = {"choices": [{"delta": {"content": text}, "index": 0}]}
+    body = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n"
+    return Response(content=body, media_type="text/event-stream", headers=headers)
 
 
 class Choice(BaseModel):
@@ -365,6 +441,7 @@ async def _handle_request(item):
     if admission_span is None:
         admission_span = request_trace.start_stage("admission")
     engine_span: Optional[EngineSpan] = None
+    holds_premium_slot = False
     try:
         admission_span.set_attribute("landauer.queue_wait_seconds", time.time() - item.enqueue_time)
         # --- Phase 7a: Admission control ---
@@ -376,6 +453,10 @@ async def _handle_request(item):
             kv_fragmentation=0.0,  # populated by KV manager when available
         )
 
+        # "queue" means admission control gave this request one of the 10 premium places. It must
+        # be given back in "finally" below. Otherwise, after 10 such requests, every later one
+        # would wait 30 s and then be refused, until the gateway is restarted.
+        holds_premium_slot = admission["decision"] == "queue"
         admission_span.set_attribute("landauer.admission_decision", admission["decision"])
         if admission["decision"] == "reject":
             request_trace.refuse(admission_span, admission["reason"])
@@ -412,7 +493,8 @@ async def _handle_request(item):
         try:
             async for token in _router.route_request(
                 effective_engine, item.prompt, item.tier, item.max_tokens,
-                getattr(item, "messages", None)
+                getattr(item, "messages", None),
+                engine_options=getattr(item, "engine_options", None),
             ):
                 engine_span.mark_piece()
                 await item.response_queue.put({"type": "token", "content": token})
@@ -432,6 +514,9 @@ async def _handle_request(item):
         _request_queue._log_event("error", getattr(item, "request_id", "unknown"), getattr(item, "tier", "unknown"))
         if 'item' in locals() and hasattr(item, 'response_queue'):
             await item.response_queue.put({"type": "error", "error": str(e)})
+    finally:
+        if holds_premium_slot:
+            PREMIUM_QUEUE_SEMAPHORE.release()
 
 async def queue_worker():
     """
@@ -493,7 +578,7 @@ async def create_chat_completion(
     run_id = request.headers.get("x-run-id", "").strip() or "live"
     raw_agent = request.headers.get("x-agent-enabled", "").strip().lower()
     agent_enabled = raw_agent == "true"
-    requested_engine = request_body.engine or "vllm_local"
+    requested_engine = choose_engine(request_body)
 
     # Determine authoritative tenant tier and cache mode from authenticated request state
     tenant_id, effective_tier = get_tenant_context(request)
@@ -638,10 +723,8 @@ async def create_chat_completion(
         record_event_background(_events_writer, hit_event, _pg_writer)
         _safe_dec_inflight()
 
-        return JSONResponse(
-            status_code=200,
-            content=cached_response,
-            headers=headers,
+        return cached_answer_response(
+            cached_response, headers, wants_stream=request_body.stream is True
         )
 
     # --- Step 7: Cache Miss — route to selected engine, stream, cache ---
@@ -664,8 +747,9 @@ async def create_chat_completion(
             media_type="application/json",
         )
 
-    if request_body.max_tokens is not None:
-        resolved_max_tokens = request_body.max_tokens
+    token_limit = requested_token_limit(request_body)
+    if token_limit is not None:
+        resolved_max_tokens = token_limit
     else:
         resolved_max_tokens = DEFAULT_MAX_TOKENS  # matches the default of every adapter's generate() and the custom runtime's BatchEngine.submit, so the reservation equals the cap actually requested
 
@@ -718,6 +802,7 @@ async def create_chat_completion(
             max_tokens=resolved_max_tokens,
             response_queue=response_queue,
             messages=messages_dicts,
+            engine_options=engine_options_from(request_body),
             request_trace=request_trace,
             admission_span=admission_span,
         )
@@ -749,7 +834,7 @@ async def create_chat_completion(
                     stream_failed = True
                     error_text = f" [Engine error: {msg['error']}] "
                     yield f"data: {json.dumps({'choices': [{'delta': {'content': error_text}, 'index': 0}]})}\n\n"
-                    logger.error("Stream failed for engine '%s': %s", request_body.engine, msg["error"])
+                    logger.error("Stream failed for engine '%s': %s", requested_engine, msg["error"])
                     break
                 else:
                     token = msg["content"]
@@ -857,7 +942,7 @@ async def create_chat_completion(
                     )
                 logger.info(
                     "Cache inserted for engine='%s' (%d chars).",
-                    request_body.engine, len(full_content),
+                    requested_engine, len(full_content),
                 )
 
     # Build the response headers.

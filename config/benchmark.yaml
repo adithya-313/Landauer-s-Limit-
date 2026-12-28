@@ -1,0 +1,126 @@
+# config/benchmark.yaml - how the open-loop benchmark of Phase 14 is run.
+#
+# "Open loop" means requests arrive on a fixed schedule, even if earlier ones are not finished, the
+# way real users arrive. scripts/run_open_loop_bench.py reads this file. Its hash is stored with
+# every run, so change nothing here between the runs of one report.
+
+methodology:
+  # One entry per repetition. A seed fixes the random (Poisson) arrival times. All engines, rates
+  # and paths use the same three seeds, so they are compared on the same traffic.
+  seeds: [101, 102, 103]
+  # Sent before every measured run and thrown away. They fill caches and connections.
+  warmup_requests: 4
+  # Upper limit for the length of an answer.
+  output_tokens: 128
+  # First we measure how many requests per second an engine finishes when all arrive at once: its
+  # capacity. Then we test these shares of it, from relaxed (25%) to overloaded (125%).
+  capacity_fractions: [0.25, 0.5, 0.75, 1.0, 1.25]
+  # Prompts per run: as many as the engine finishes in 60 s at capacity, but at least 30, because
+  # a 95th percentile of fewer values is meaningless. All rates of one engine get the same prompts.
+  seconds_at_capacity: 60
+  min_prompts: 30
+  # The GPU counts as idle below this load. Checked before every run, for up to
+  # 30 minutes, so that short work of another program does not end an unattended night.
+  idle_gpu_percent: 5
+  idle_wait_seconds: 1800
+  # Knee = the last rate at which the 95th percentile of the total time is still below 2 times
+  # its value at the lowest rate. Twice as slow is the point where a user clearly notices.
+  knee_latency_factor: 2.0
+
+# The load generator is `vllm bench serve`, in an image built from Dockerfile.bench-client.
+client:
+  image: landauer-bench-client:phase14
+  # The image that serves the vLLM models. Dockerfile.bench-client starts from the same one.
+  engine_image: "vllm/vllm-openai:latest@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
+  # Where our own vLLM server listens. deploy/gateway-config/config.yaml must have the same port.
+  engine_port: 8011
+  # The most memory our two containers may use, in GB. Docker shares one memory with every other
+  # project on the computer. On 2026-12-27 vLLM filled all of it twice, and Docker stopped answering
+  # for all projects. With these limits only our own container is stopped if it needs too much.
+  # The benchmark refuses to start if the memory for its containers is not free. The load generator
+  # needed 1.2 GB when measured. The value for vLLM is an estimate: raise it if vLLM is stopped
+  # with "out of memory", and give Docker more memory in %USERPROFILE%\.wslconfig.
+  engine_memory_gb: 3.5
+  client_memory_gb: 1.5
+  # vLLM may also move this much unused data to the disk. Its start-up leaves a lot of it behind.
+  engine_swap_gb: 2.0
+  # The Docker network of our stack. In it the gateway is reachable as http://gateway:8080.
+  network: landauer_default
+  # A Docker volume that keeps downloaded models and the tokenizer.
+  model_volume: landauer-bench-models
+  # Only used to count tokens. All tested models share this vocabulary.
+  tokenizer: Qwen/Qwen2.5-1.5B-Instruct
+
+# vLLM gets 60% of the 6 GB GPU, 3.6 GB. Windows and open programs can already hold almost 2 GB, and
+# vLLM refuses to start if its share is not free.
+#
+# Every engine and quantization of the project. Each one is measured on two paths:
+#   direct_url  - straight to the engine
+#   gateway_url - through our gateway
+# The URLs are the ones that the client container sees.
+#   not_run     - if present, the reason why it is not measured. The report repeats it.
+#   server_args - if present, the runner starts this vLLM server itself and stops it afterwards.
+#   must_be_down - addresses that must not answer. The gateway would send requests there if
+#                 vLLM fails, and we would measure the wrong engine without noticing. For the vLLM
+#                 configurations, 8011 is also the port that our own server needs.
+configurations:
+  vllm_awq:
+    engine: vllm_local
+    quantization: awq-int4
+    direct_url: http://host.docker.internal:8011
+    gateway_url: http://gateway:8080
+    direct_model: Qwen/Qwen2.5-1.5B-Instruct-AWQ
+    capacity_prompts: 198
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
+    server_args:
+      ["--model", "Qwen/Qwen2.5-1.5B-Instruct-AWQ", "--revision", "3ecffa0ceb27851800f45519bab9c457a04405e1",
+       "--quantization", "awq", "--gpu-memory-utilization", "0.60", "--max-model-len", "2048",
+       "--no-enable-prefix-caching"]
+
+  vllm_int8:
+    engine: vllm_int8
+    quantization: w8a8-int8
+    direct_url: http://host.docker.internal:8011
+    gateway_url: http://gateway:8080
+    direct_model: neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8
+    capacity_prompts: 198
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
+    server_args:
+      ["--model", "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8", "--revision", "980229dd1b72da88536f850553a1cb9187fabc83",
+       "--gpu-memory-utilization", "0.60", "--max-model-len", "2048", "--no-enable-prefix-caching"]
+
+  ollama_q4:
+    engine: llamacpp_local
+    quantization: gguf-q4_k_m
+    direct_url: http://host.docker.internal:11434
+    gateway_url: http://gateway:8080
+    direct_model: qwen2.5:1.5b
+    capacity_prompts: 30
+    must_be_down: ["http://127.0.0.1:8011"]
+
+  # Our own runtime lives inside the gateway process. scripts/serve_custom_runtime.py starts a
+  # gateway (8090) and a bare endpoint (8091) that share this one engine.
+  custom_4bit:
+    engine: custom_runtime
+    quantization: bnb-4bit
+    direct_url: http://host.docker.internal:8091
+    gateway_url: http://host.docker.internal:8090
+    direct_model: custom_runtime
+    capacity_prompts: 30
+    must_be_down: ["http://127.0.0.1:8011", "http://127.0.0.1:11434"]
+
+  colab_fp16:
+    engine: colab_cloud
+    quantization: fp16
+    not_run: >-
+      The FP16 weights need a Google Colab GPU behind an internet tunnel. The tunnel and the
+      hotspot would be part of every number, and the power of that GPU cannot be measured.
+
+# Measures the semantic cache on purpose: the same repeated questions at one rate, once by the
+# tenant "benchmark" (cache off) and once by "benchmark_cache" (cache on, filled beforehand).
+cache_scenario:
+  configuration: ollama_q4
+  capacity_fraction: 0.5
+
+# The order of the command "all". Ollama comes first, because its model is already on the computer.
+unattended_order: [ollama_q4, vllm_awq, vllm_int8, custom_4bit]
