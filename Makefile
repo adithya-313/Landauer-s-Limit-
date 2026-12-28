@@ -39,7 +39,9 @@ TYPECHECK_MODULES := \
 	open_loop_store.py \
 	scripts/run_open_loop_bench.py \
 	scripts/serve_custom_runtime.py \
-	scripts/build_serving_report.py
+	scripts/build_serving_report.py \
+	compare_load_results.py \
+	scripts/run_load_crosscheck.py
 
 # CI test files executed in headless, CPU-only environments
 CI_TEST_FILES := \
@@ -75,7 +77,8 @@ CI_TEST_FILES := \
 	tests/test_phase14_gateway.py \
 	tests/test_phase14_setup.py \
 	tests/test_open_loop_results.py \
-	tests/test_open_loop_bench.py
+	tests/test_open_loop_bench.py \
+	tests/test_load_crosscheck.py
 
 # GPU and live-server test files executed locally on GPU-enabled infrastructure
 GPU_TEST_FILES := \
@@ -88,6 +91,8 @@ LINT_FILES := \
 	$(CI_TEST_FILES) \
 	$(GPU_TEST_FILES) \
 	conftest.py \
+	locustfile.py \
+	orchestrator.py \
 	validate.py \
 	generate_report.py \
 	tests/test_phase6d_1_hashing.py \
@@ -109,7 +114,7 @@ lint:
 
 # Type validation on Phase 9 production modules
 typecheck:
-	$(MYPY) --ignore-missing-imports --follow-imports=silent $(TYPECHECK_MODULES)
+	$(MYPY) --ignore-missing-imports --follow-imports=silent --explicit-package-bases $(TYPECHECK_MODULES)
 
 # CPU unit and integration test suite for CI
 # NOTE: Deselecting with -m "not gpu" is not skipping; GPU tests are excluded in CI

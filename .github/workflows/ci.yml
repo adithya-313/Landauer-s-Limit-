@@ -85,8 +85,17 @@ jobs:
           gf_pass = secrets.token_urlsafe(24)
           api_key = secrets.token_urlsafe(32)
           limited_key = secrets.token_urlsafe(32)
+          # The tenants of scripts/add_benchmark_tenants.py, for step 9c.
+          bench_keys = {
+              name: (tenant_id, cache_mode, secrets.token_urlsafe(32))
+              for name, tenant_id, cache_mode in (
+                  ("LANDAUER_BENCH_API_KEY", "benchmark", "off"),
+                  ("LANDAUER_BENCH_CACHE_API_KEY", "benchmark_cache", "isolated"),
+                  ("LANDAUER_LOCUST_API_KEY", "benchmark_locust", "isolated"),
+              )
+          }
 
-          for s in (pg_pass, gf_pass, api_key, limited_key):
+          for s in (pg_pass, gf_pass, api_key, limited_key, *(key for _, _, key in bench_keys.values())):
               print(f"::add-mask::{s}")
 
           with open(".env", "w", encoding="utf-8") as f:
@@ -94,6 +103,8 @@ jobs:
               f.write(f"GF_SECURITY_ADMIN_PASSWORD={gf_pass}\n")
               f.write(f"LANDAUER_API_KEY={api_key}\n")
               f.write(f"LANDAUER_LIMITED_API_KEY={limited_key}\n")
+              for name, (_, _, key) in bench_keys.items():
+                  f.write(f"{name}={key}\n")
 
           key_hash = hashlib.sha256(api_key.encode()).hexdigest()
           os.makedirs("deploy/ci-gateway-config", exist_ok=True)
@@ -111,6 +122,15 @@ jobs:
                       "key_sha256": hashlib.sha256(limited_key.encode()).hexdigest(),
                       "tokens_per_minute": 1,
                   },
+                  *(
+                      {
+                          "tenant_id": tenant_id,
+                          "tier": "premium",
+                          "cache_mode": cache_mode,
+                          "key_sha256": hashlib.sha256(key.encode()).hexdigest(),
+                      }
+                      for tenant_id, cache_mode, key in bench_keys.values()
+                  ),
               ]
           }
           with open("deploy/ci-gateway-config/tenants.yaml", "w", encoding="utf-8") as f:
@@ -175,6 +195,15 @@ jobs:
         with:
           name: example-traces
           path: ci-traces/
+
+      - name: 9c rehearse the Locust cross-check
+        # Runs the real Locust service and the real orchestrator for a few seconds each. It only
+        # checks that both get answers. The times are not kept, because this is a slow CPU engine.
+        env:
+          COMPOSE_FILE: docker-compose.yml:docker-compose.ci.yml
+        run: |
+          pip install pydantic asyncpg
+          python3 scripts/run_load_crosscheck.py rehearse llamacpp_local
 
       - name: 10 check schema parity
         # Validates schema parity between baseline SQL init and fresh Alembic migrations.
