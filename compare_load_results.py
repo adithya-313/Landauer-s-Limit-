@@ -176,7 +176,8 @@ def derive_tolerance(sessions: list[Session]) -> Derivation:
     names = {s.details["configuration"] for s in repeated}
     if len(repeated) < 3 or len(names) != 1:
         raise ValueError(f"The tolerance needs 3 repetitions of one engine, found {len(repeated)}")
-    locust, ours = [], []
+    locust: list[float] = []
+    ours: list[float] = []
     for session in repeated:
         for level, values in ((session.locust[1], locust), (session.orchestrator[1], ours)):
             if level.mean_ms is None or level.failed:
@@ -351,7 +352,7 @@ def main() -> int:
         return 1
 
     explanations_path = RESULTS_DIR / "explanations.yaml"
-    explanations = {}
+    explanations: dict[str, str] = {}
     if explanations_path.is_file():
         explanations = yaml.safe_load(explanations_path.read_text(encoding="utf-8")) or {}
     text, unexplained = build_report(sessions, TOLERANCE_PERCENT, explanations)
