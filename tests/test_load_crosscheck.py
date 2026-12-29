@@ -229,11 +229,11 @@ def test_vllm_gets_room_for_the_longest_question() -> None:
 
 def test_tools_take_turns_in_the_repeated_sessions() -> None:
     """Three repetitions with one user, only for one engine, and then the ramp."""
-    assert crosscheck.list_sessions("vllm_awq") == [
+    assert crosscheck.list_sessions("ollama_q4") == [
         ("tolerance_1", [(1, 120)], True), ("tolerance_2", [(1, 120)], False),
         ("tolerance_3", [(1, 120)], True), ("ramp", crosscheck.RAMP, True),
     ]
-    assert crosscheck.list_sessions("ollama_q4") == [("ramp", crosscheck.RAMP, True)]
+    assert crosscheck.list_sessions("vllm_awq") == [("ramp", crosscheck.RAMP, True)]
 
 
 # ---------------------------------------------------------------------------
@@ -248,9 +248,12 @@ def fake_docker(monkeypatch: pytest.MonkeyPatch, output: str, exit_code: int = 0
 
 
 def test_service_problems(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unhealthy, stopped and missing services are all problems. Locust itself is not a service."""
+    """
+    Unhealthy, stopped and missing services are all problems. Containers that do not belong to the
+    stack are not: a llamacpp container from an old version once blocked the whole measurement.
+    """
     healthy = [f"{service} running healthy" for service in crosscheck.STACK_SERVICES]
-    fake_docker(monkeypatch, "\n".join([*healthy, "locust running"]))
+    fake_docker(monkeypatch, "\n".join([*healthy, "locust running", "llamacpp exited"]))
     assert crosscheck.find_service_problems() == []
 
     fake_docker(monkeypatch, "\n".join(["gateway running unhealthy", "postgres exited", *healthy[2:-1]]))
@@ -259,6 +262,21 @@ def test_service_problems(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
     fake_docker(monkeypatch, "", exit_code=1)
     assert crosscheck.find_service_problems() == ["docker compose ps failed: no docker"]
+
+
+def test_vllm_needs_its_own_memory_and_that_of_one_small_tool(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """3.5 GB for vLLM and 0.5 GB for the tool: 4.1 GB are enough and 3.9 GB are not."""
+    config = load_benchmark_config()
+    session = crosscheck.bench.Session(config=config, slo=crosscheck.load_slo(), results_dir=tmp_path, env={})
+    vllm = config.configurations["vllm_awq"]
+    fake_docker(monkeypatch, f"MemAvailable: {round(4.1 * 1024 * 1024)} kB")
+    crosscheck.bench.check_free_memory(session, vllm, crosscheck.TOOL_MEMORY_GB)
+    fake_docker(monkeypatch, f"MemAvailable: {round(3.9 * 1024 * 1024)} kB")
+    with pytest.raises(crosscheck.BenchmarkError, match="4.0 GB are needed"):
+        crosscheck.bench.check_free_memory(session, vllm, crosscheck.TOOL_MEMORY_GB)
+    crosscheck.bench.check_free_memory(session, config.configurations["ollama_q4"], crosscheck.TOOL_MEMORY_GB)
 
 
 def test_only_new_breaker_trips_count(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,7 +5,7 @@ Lets Locust and orchestrator.py measure the same thing one after the other, so t
 compare_load_results.py can check them against each other. Runs for hours without a person.
 
 What "all" does:
-1. vllm_awq: three short sessions with one user, for the tolerance, then the full ramp.
+1. ollama_q4: three short sessions with one user, for the tolerance, then the full ramp.
 2. The full ramp with every other engine. A ramp is 1, 10, 50 and 100 users, 2 minutes each.
 
 In every session both tools send the same requests, from a container in the same Docker network, to
@@ -68,11 +68,13 @@ LOCUST_DIR = REPO_ROOT / "locust_results"
 RAMP = [(1, 120), (10, 120), (50, 120), (100, 120)]
 ONE_USER = [(1, 120)]
 
-# This engine gets the repeated sessions for the tolerance. It is the orchestrator's default engine.
-TOLERANCE_CONFIGURATION = "vllm_awq"
+# This engine gets the repeated sessions for the tolerance. Ollama needs no memory inside Docker, so
+# it can also be measured while other projects fill Docker's memory.
+TOLERANCE_CONFIGURATION = "ollama_q4"
 TOLERANCE_REPETITIONS = 3
-# vllm_awq comes first, because the tolerance needs it. Our own runtime is the slowest, so it is last.
-ORDER = ["vllm_awq", "vllm_int8", "ollama_q4", "custom_4bit"]
+# The engine for the tolerance comes first. The two with vLLM come last, because they need the most
+# free memory in Docker.
+ORDER = ["ollama_q4", "custom_4bit", "vllm_awq", "vllm_int8"]
 
 # Two of the 200 questions have up to 2201 tokens. Phase 14 leaves them out and gives vLLM room for
 # 2048. Here all 200 are asked, so vLLM needs room for 2201 + 50 for the answer + the chat format.
@@ -80,6 +82,9 @@ VLLM_ROOM_TOKENS = 2560
 
 ORCHESTRATOR_IMAGE = "landauer-gateway:phase9"  # It has Python and httpx, all that is needed.
 ORCHESTRATOR_CONTAINER = "landauer_crosscheck_orchestrator"
+# The most memory Locust or the orchestrator may use, in GB. Only one of them runs at a time. The
+# limit for Locust is mem_limit in docker-compose.yml.
+TOOL_MEMORY_GB = 0.5
 HEALTH_CHECK_SECONDS = 15.0
 # Everything in docker-compose.yml that runs all the time.
 STACK_SERVICES = ("gateway", "postgres", "prometheus", "jaeger", "grafana")
@@ -131,7 +136,12 @@ def read_warm_ids() -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 def find_service_problems() -> list[str]:
-    """Returns the services of our stack that are not running or not healthy. Normally none."""
+    """
+    Returns the services of our stack that are not running or not healthy. Normally none.
+
+    Other containers are ignored. Docker also lists stopped ones of services that were removed from
+    docker-compose.yml long ago, and they say nothing about the stack of today.
+    """
     done = subprocess.run(
         ["docker", "compose", "ps", "--all", "--format", "{{.Service}} {{.State}} {{.Health}}"],
         capture_output=True, text=True, timeout=60,
@@ -142,7 +152,7 @@ def find_service_problems() -> list[str]:
     for line in done.stdout.splitlines():
         service, state, *health = line.split()
         found.add(service)
-        if service != "locust" and (state != "running" or health[:1] != ["healthy"]):
+        if service in STACK_SERVICES and (state != "running" or health[:1] != ["healthy"]):
             problems.append(line.strip())
     return problems + [f"{service} does not exist" for service in STACK_SERVICES if service not in found]
 
@@ -337,7 +347,7 @@ def run_orchestrator(
         bench.remove_container(ORCHESTRATOR_CONTAINER)  # left over if an earlier run was stopped
         command = [
             "docker", "run", "--rm", "--name", ORCHESTRATOR_CONTAINER,
-            "--network", session.config.client.network, *bench.memory_arguments(0.5, swap_gb=0),
+            "--network", session.config.client.network, *bench.memory_arguments(TOOL_MEMORY_GB, swap_gb=0),
             "--add-host", "host.docker.internal:host-gateway",
             "-e", "LANDAUER_API_KEY", "-e", "LANDAUER_GATEWAY_URL",
             "-v", f"{code.resolve()}:/code:ro", "-v", f"{output.resolve()}:/output", "-w", "/output",
@@ -498,7 +508,7 @@ def command_run(session: bench.Session, name: str) -> None:
     bench.stop_engine()  # One of ours that was left over would look like a foreign engine below.
     bench.check_is_down(configuration.must_be_down)
     bench.build_client_image(session)  # Only used to read Docker's free memory.
-    bench.check_free_memory(session, configuration)
+    bench.check_free_memory(session, configuration, TOOL_MEMORY_GB)
     wait_until_healthy()
     with running_engine(session, name, configuration):
         for label, stages, locust_first in sessions:
