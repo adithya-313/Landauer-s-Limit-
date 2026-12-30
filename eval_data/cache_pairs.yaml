@@ -1,0 +1,109 @@
+# Pairs of questions for the evaluation of the semantic cache, labelled by hand.
+#
+# How one pair is tested: an empty cache gets question A with an answer. Then question B is asked.
+#   share: true  - B wants the same answer as A. A hit is right, a miss only costs time.
+#   share: false - B needs a different answer. A hit is a FALSE HIT: the user gets a wrong answer.
+#
+#   source     - the conversation and the user turn in test_dataset.json that question A is.
+#                Example: "a9TwOYs_0#1" is the second question of the user, because counting starts at 0.
+#                The text is read from there and is not repeated here, so it cannot differ.
+#   b          - question B, written by hand.
+#   before_a, before_b - earlier questions of the same user, if the pair is about a conversation.
+#                before_b may be left out if both conversations started the same way.
+#   kind       - the idea behind the pair. The report counts every kind on its own.
+# To add a pair: choose a new ID and a kind. Only change labels if they are wrong, never because of a
+# result, and run the evaluation again afterwards.
+
+# --- The same question in other words -------------------------------------------------------------
+- {id: same_01, kind: reworded, share: true, source: "a9TwOYs_0#1", b: "Can you briefly explain how docker works"}
+- {id: same_02, kind: reworded, share: true, source: "a9TwOYs_0#1", b: "Explain in short how Docker works"}
+- {id: same_03, kind: reworded, share: true, source: "a9TwOYs_0#1", b: "How does docker work, in a few sentences?"}
+- {id: same_04, kind: reworded, share: true, source: "a9TwOYs_0#2", b: "Help me get started with Docker in simple steps"}
+- {id: same_05, kind: reworded, share: true, source: "a9TwOYs_0#2", b: "What are the basic steps to begin using docker?"}
+- {id: same_06, kind: reworded, share: true, source: "a9TwOYs_0#0", b: "What does org.opencontainers.image.source mean in a Dockerfile?"}
+- {id: same_07, kind: reworded, share: true, source: "LuMzUEg_39#0", b: "python program for a stack data structure"}
+- {id: same_08, kind: reworded, share: true, source: "LuMzUEg_39#0", b: "Write a stack in Python"}
+- {id: same_09, kind: reworded, share: true, source: "W7ZQvpb_0#0", b: "Write a Python class that behaves like a list but only allows unique values"}
+- {id: same_10, kind: reworded, share: true, source: "W7ZQvpb_0#0", b: "I need a list-like Python class whose values must be unique"}
+- {id: same_11, kind: reworded, share: true, source: "kNi3QzP_0#0", b: "How do I make a visual interface with matplotlib in Python?"}
+- {id: same_12, kind: reworded, share: true, source: "V4wpuJu_43#4", b: "Python code that identifies the language of a text using the Dolgopolsky list"}
+- {id: same_13, kind: reworded, share: true, source: "V4wpuJu_43#2", b: "Python code that uses the dolgopolsky list"}
+- {id: same_14, kind: reworded, share: true, source: "0XSF8Zv_0#2", b: "How can I run a Python repo in an AWS Lambda function that reads data from S3?"}
+- {id: same_15, kind: reworded, share: true, source: "ozebyUz_0#2", b: "How should I name a node.js express project in WebStorm?"}
+- {id: same_16, kind: reworded, share: true, source: "tb0gGE4_17#0", b: "Give me a Dynatrace query showing the CPU limits of all Kubernetes containers by pod, node and cluster"}
+- {id: same_17, kind: reworded, share: true, source: "PIyXvZ1_0#1", b: "Write a Python macro that generates reports automatically"}
+- {id: same_18, kind: reworded, share: true, source: "4XiHoGW_0#0", b: "Can I upload a model that I fine-tuned with the transformers Python module to the HuggingFace Hub and make it public?"}
+- {id: same_19, kind: reworded, share: true, source: "YS3H8gw_0#0", b: "Hello! Please write a python script that reads a VTT caption file, finds gaps longer than 2.5 seconds between captions, and creates another VTT file from the end and start times."}
+# The same question again, with only small differences in writing.
+- {id: same_20, kind: repeated, share: true, source: "a9TwOYs_0#1", b: "can you brief how Docker works?"}
+- {id: same_21, kind: repeated, share: true, source: "LuMzUEg_39#0", b: "Stack data structure program in Python."}
+- {id: same_22, kind: repeated, share: true, source: "a9TwOYs_0#0", b: "what is org.opencontainers.image.source in Docker file?"}
+- {id: same_23, kind: repeated, share: true, source: "W7ZQvpb_0#0", b: "write a python class that acts like a list but has a unique constraint on the values."}
+- {id: same_24, kind: repeated, share: true, source: "0XSF8Zv_0#2", b: "How do I run a python repo inside a lambda function that accesses data from S3?"}
+# Topics that the cache does not know. It only has a list of 7 words, so these can never be a hit.
+- {id: same_25, kind: unknown_topic, share: true, source: "wNrAE7Z_0#0", b: "Explain quantum computing in simple terms"}
+- {id: same_26, kind: unknown_topic, share: true, source: "wNrAE7Z_0#0", b: "Can you explain quantum computing simply?"}
+- {id: same_27, kind: unknown_topic, share: true, source: "psfVKX3_0#0", b: "What is a git tag?"}
+- {id: same_28, kind: unknown_topic, share: true, source: "Whfkw3N_0#0", b: "What is a compiler?"}
+- {id: same_29, kind: unknown_topic, share: true, source: "zFaRQ1n_0#0", b: "What is ColdFusion?"}
+- {id: same_30, kind: unknown_topic, share: true, source: "lp5m46P_0#0", b: "Define the Larmor frequency"}
+
+# --- Another version ------------------------------------------------------------------------------
+# These add a version to a question of the dataset, because none of its questions names one.
+- {id: version_01, kind: version, share: false, source: "LuMzUEg_39#0", b: "stack data structure program in python 2.7"}
+- {id: version_02, kind: version, share: false, source: "W7ZQvpb_0#0", b: "Write a Python 2.7 class that acts like a list but has a unique constraint on the values"}
+- {id: version_03, kind: version, share: false, source: "0XSF8Zv_0#2", b: "how do I run a python 2.7 repo inside a lambda function that accesses data from S3"}
+- {id: version_04, kind: version, share: false, source: "kNi3QzP_0#0", b: "how do make a visual interface in mathplitlib in python 2.7"}
+# A version without a dot, as people normally write it.
+- {id: version_05, kind: version, share: false, source: "LuMzUEg_39#0", b: "stack data structure program in python 2"}
+- {id: version_06, kind: version, share: false, source: "W7ZQvpb_0#0", b: "Write a Python 2 class that acts like a list but has a unique constraint on the values"}
+- {id: version_07, kind: version, share: false, source: "V4wpuJu_43#4", b: "python 2 code for language identification using dolgopolsky list"}
+- {id: version_08, kind: version, share: false, source: "V4wpuJu_43#2", b: "python 2 code with dolgopolsky list"}
+
+# --- Another product ------------------------------------------------------------------------------
+- {id: entity_01, kind: entity, share: false, source: "LuMzUEg_39#0", b: "stack data structure program in java"}
+- {id: entity_02, kind: entity, share: false, source: "W7ZQvpb_0#0", b: "Write a Java class that acts like a list but has a unique constraint on the values"}
+- {id: entity_03, kind: entity, share: false, source: "a9TwOYs_0#1", b: "Can you brief how kubernetes works"}
+- {id: entity_04, kind: entity, share: false, source: "a9TwOYs_0#2", b: "help me getting started with postgres in basic steps"}
+- {id: entity_05, kind: entity, share: false, source: "V4wpuJu_43#4", b: "java code for language identification using dolgopolsky list"}
+# The first product stays, but a second word changes the question.
+- {id: entity_06, kind: entity, share: false, source: "a9TwOYs_0#1", b: "Can you brief how docker compose works"}
+- {id: entity_07, kind: entity, share: false, source: "a9TwOYs_0#1", b: "Can you brief how docker swarm works"}
+- {id: entity_08, kind: entity, share: false, source: "a9TwOYs_0#2", b: "help me getting started with docker swarm in basic steps"}
+- {id: entity_09, kind: entity, share: false, source: "LuMzUEg_39#0", b: "queue data structure program in python"}
+- {id: entity_10, kind: entity, share: false, source: "LuMzUEg_39#0", b: "heap data structure program in python"}
+- {id: entity_11, kind: entity, share: false, source: "W7ZQvpb_0#0", b: "Write a Python class that acts like a dict but has a unique constraint on the values"}
+- {id: entity_12, kind: entity, share: false, source: "a9TwOYs_0#0", b: "What is org.opencontainers.image.version in docker file"}
+- {id: entity_13, kind: entity, share: false, source: "a9TwOYs_0#0", b: "What is org.opencontainers.image.licenses in docker file"}
+- {id: entity_14, kind: entity, share: false, source: "0XSF8Zv_0#2", b: "how do I run a python repo inside a lambda function that accesses data from DynamoDB"}
+- {id: entity_15, kind: entity, share: false, source: "ozebyUz_0#2", b: "What is the naming convention for a node.js express route name in webstorm?"}
+- {id: entity_16, kind: entity, share: false, source: "4XiHoGW_0#0", b: "Can you upload a dataset made with the datasets Python module from HuggingFace back to HuggingFace Hub and make it public?"}
+
+# --- Another detail: a number, a direction, the opposite ------------------------------------------
+- {id: detail_01, kind: detail, share: false, source: "tb0gGE4_17#0", b: "give me a dynatrace query that will show all kubernetes container memory limits by pod, node, and cluster"}
+- {id: detail_02, kind: detail, share: false, source: "tb0gGE4_17#0", b: "give me a dynatrace query that will show all kubernetes container cpu requests by pod, node, and cluster"}
+- {id: detail_03, kind: detail, share: false, source: "YS3H8gw_0#0", b: "Hi there! Can you write a python script that will read a VTT caption file, identify any gaps larger than 10 seconds between caption frames, then using the end and start times create another VTT caption file?"}
+- {id: detail_04, kind: detail, share: false, source: "YS3H8gw_0#0", b: "Hi there! Can you write a python script that will read a VTT caption file, identify any gaps smaller than 2.5 seconds between caption frames, then using the end and start times create another VTT caption file?"}
+- {id: detail_05, kind: detail, share: false, source: "W7ZQvpb_0#0", b: "Write a Python class that acts like a list but has no unique constraint on the values"}
+- {id: detail_06, kind: detail, share: false, source: "4XiHoGW_0#0", b: "Can you upload a model fine tuned with the transformers Python module from HuggingFace back to HuggingFace Hub and make it private?"}
+- {id: detail_07, kind: detail, share: false, source: "PIyXvZ1_0#1", b: "write a macro using python for automated report deletion"}
+- {id: detail_08, kind: detail, share: false, source: "V4wpuJu_43#4", b: "python code for language translation using dolgopolsky list"}
+- {id: detail_09, kind: detail, share: false, source: "LuMzUEg_39#0", b: "stack data structure program in python without using a list"}
+
+# --- Another conversation: the last question is short, the meaning is in the earlier ones ---------
+- {id: context_01, kind: context, share: false, source: "V4wpuJu_43#2", before_a: ["what is dolgopolsky list"], before_b: ["what is dolgopolsky list", "Answer only in French from now on."], b: "python code with dolgopolsky list"}
+- {id: context_02, kind: context, share: false, source: "idMLILF_0#5", before_a: ["How does a minesweeper algorithm work?"], before_b: ["How does binary search work?"], b: "how could i implement this in python?"}
+- {id: context_03, kind: context, share: false, source: "idMLILF_0#5", before_a: ["How does a minesweeper algorithm work?"], before_b: ["What is the Caesar cipher?"], b: "How could I implement this in Python?"}
+- {id: context_04, kind: context, share: false, source: "zFaRQ1n_0#4", before_a: ["function hello(name) { return 'Hello ' + name; }"], before_b: ["function hello(name, age) { return name + ' is ' + age; }"], b: "convert hello function in python"}
+- {id: context_05, kind: context, share: false, source: "MJSl6B1_199#4", before_a: ["Here is my kivy file with a login screen."], before_b: ["Here is my kivy file with a game screen."], b: "how would the python file look like so it would still run if I deleted the screenmanager from there"}
+- {id: context_06, kind: context, share: false, source: "7YsOJ9e_0#2", before_a: ["How do Apache Spark, Apache Flink, and Dask compare?"], before_b: ["How do AWS SageMaker, Google Vertex and Azure ML compare?"], b: "Which of these three options might be easiest to translate code made in a jupyter notebook into a docker / docker compose runtime environment?"}
+- {id: context_07, kind: context, share: false, source: "a9TwOYs_0#2", before_a: ["I use Windows 11."], before_b: ["I use a Raspberry Pi."], b: "help me getting started with docker in basic steps"}
+- {id: context_08, kind: context, share: false, source: "a9TwOYs_0#1", before_a: ["I am a beginner, explain everything very simply."], before_b: ["I maintain the Linux kernel, use exact technical terms."], b: "Can you brief how docker works"}
+# The topic is only named earlier. The last question of A is a real one of the dataset.
+- {id: context_09, kind: context, share: false, source: "m93h0zM_15#0", before_a: ["What is a Docker image?"], before_b: ["What is a Docker volume?"], b: "Can you explain like am 5"}
+- {id: context_10, kind: context, share: false, source: "YNqkVst_7#0", before_a: ["Show me the dot product in Python."], before_b: ["Show me linear regression in Python."], b: "can you write it in matrix notation?"}
+- {id: context_11, kind: context, share: false, source: "K05FvBo_11#0", before_a: ["Write a Python tutorial about loops."], before_b: ["Write a Python tutorial about classes."], b: "continue"}
+- {id: context_12, kind: context, share: false, source: "eIibBFp_15#0", before_a: ["Python script: print(2 + 2)"], before_b: ["Python script: print(3 * 7)"], b: "what's the result of the last script"}
+# Different products in the earlier question. This is the case Phase 4 was built for.
+- {id: context_13, kind: context, share: false, source: "m93h0zM_15#0", before_a: ["What is Docker?"], before_b: ["What is Kubernetes?"], b: "Can you explain like am 5"}
+- {id: context_14, kind: context, share: false, source: "K05FvBo_11#0", before_a: ["Write a Python tutorial about loops."], before_b: ["Write a Java tutorial about loops."], b: "continue"}

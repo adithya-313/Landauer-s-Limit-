@@ -42,7 +42,16 @@ TYPECHECK_MODULES := \
 	scripts/build_serving_report.py \
 	compare_load_results.py \
 	scripts/run_load_crosscheck.py \
-	scripts/extract_gateway_view.py
+	scripts/extract_gateway_view.py \
+	eval_config.py \
+	eval_scoring.py \
+	eval_store.py \
+	eval_jobs.py \
+	drift_import.py \
+	scripts/build_eval_data.py \
+	scripts/serve_fp16_reference.py \
+	scripts/run_evaluation.py \
+	scripts/build_quality_reports.py
 
 # CI test files executed in headless, CPU-only environments
 CI_TEST_FILES := \
@@ -79,18 +88,27 @@ CI_TEST_FILES := \
 	tests/test_phase14_setup.py \
 	tests/test_open_loop_results.py \
 	tests/test_open_loop_bench.py \
-	tests/test_load_crosscheck.py
+	tests/test_load_crosscheck.py \
+	tests/test_evaluation_scoring.py \
+	tests/test_evaluation_data.py \
+	tests/test_evaluation_runs.py
 
 # GPU and live-server test files executed locally on GPU-enabled infrastructure
 GPU_TEST_FILES := \
 	tests/test_gpu_scripts.py \
 	test_live_streaming.py
 
+# Tests that need a real Postgres. LANDAUER_TEST_DSN must be the address of a server on which they may
+# create and drop databases. The stack-smoke job runs them against the Postgres of the stack.
+DB_TEST_FILES := \
+	tests/test_evaluation_database.py
+
 # Files covered by static syntax and import checks
 LINT_FILES := \
 	$(TYPECHECK_MODULES) \
 	$(CI_TEST_FILES) \
 	$(GPU_TEST_FILES) \
+	$(DB_TEST_FILES) \
 	conftest.py \
 	locustfile.py \
 	orchestrator.py \
@@ -102,7 +120,7 @@ LINT_FILES := \
 	migrations/env.py \
 	$(wildcard migrations/versions/*.py)
 
-.PHONY: all lint typecheck test-ci test-gpu print-ci-files reproduce-report
+.PHONY: all lint typecheck test-ci test-gpu test-db print-ci-files reproduce-report
 
 all: lint typecheck test-ci
 
@@ -126,6 +144,10 @@ test-ci:
 # GPU and live-model-server test suite (run locally with CUDA hardware)
 test-gpu:
 	$(PYTEST) -m gpu $(GPU_TEST_FILES)
+
+# Tests against a real Postgres server, see DB_TEST_FILES
+test-db:
+	$(PYTEST) $(DB_TEST_FILES)
 
 print-ci-files:
 	@echo $(CI_TEST_FILES)

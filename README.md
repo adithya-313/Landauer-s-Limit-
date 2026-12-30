@@ -24,6 +24,9 @@ docker compose up -d --build --wait
 
 - [serving_report.md](serving_report.md): the primary benchmark. Speed, goodput and energy of every
   engine. How it is measured: [docs/open_loop_benchmark.md](docs/open_loop_benchmark.md).
+- [quality_report.md](quality_report.md): what quantization costs in right answers.
+  [safety_report.md](safety_report.md): how often the guardrail and the cache are wrong. How both are
+  measured: [docs/evaluation.md](docs/evaluation.md).
 - [docs/reproducibility.md](docs/reproducibility.md): which versions and settings belong to a result.
 
 ## Appendix: cross-validation

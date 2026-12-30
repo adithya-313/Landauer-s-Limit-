@@ -1,0 +1,14 @@
+{
+  "configuration": "fp16_reference",
+  "engine": "colab_cloud",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:43:12.161006+00:00",
+  "metrics": {
+    "paragraphs": 63,
+    "perplexity": 15.538467599330353,
+    "tokens": 6097
+  },
+  "quantization": "fp16",
+  "run_id": "b27c3a59-4421-4285-8fe2-4b6c6056f5f6",
+  "suite": "perplexity"
+}

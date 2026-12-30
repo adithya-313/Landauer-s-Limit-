@@ -1,0 +1,14 @@
+{
+  "configuration": "vllm_awq",
+  "engine": "vllm_local",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:19:15.619278+00:00",
+  "metrics": {
+    "paragraphs": 63,
+    "perplexity": 16.65146205242663,
+    "tokens": 6097
+  },
+  "quantization": "awq-int4",
+  "run_id": "95f44cb0-7499-4c1d-844e-f5a2455af609",
+  "suite": "perplexity"
+}

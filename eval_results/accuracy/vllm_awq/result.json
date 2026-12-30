@@ -1,0 +1,53 @@
+{
+  "configuration": "vllm_awq",
+  "engine": "vllm_local",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:26:06.195917+00:00",
+  "metrics": {
+    "all": {
+      "blocked": 0,
+      "count": 102,
+      "high": 0.5784372172160647,
+      "low": 0.4411858762505562,
+      "no_answer_found": 3,
+      "reached_limit": 20,
+      "share": 0.51,
+      "total": 200
+    },
+    "tasks": {
+      "bbh_date_understanding": {
+        "blocked": 0,
+        "count": 22,
+        "high": 0.576939720818897,
+        "low": 0.31162199120253675,
+        "no_answer_found": 2,
+        "reached_limit": 10,
+        "share": 0.44,
+        "total": 50
+      },
+      "bbh_logical_deduction_three_objects": {
+        "blocked": 0,
+        "count": 18,
+        "high": 0.4985898323329072,
+        "low": 0.2413874957171047,
+        "no_answer_found": 1,
+        "reached_limit": 0,
+        "share": 0.36,
+        "total": 50
+      },
+      "gsm8k": {
+        "blocked": 0,
+        "count": 62,
+        "high": 0.7090240081193264,
+        "low": 0.5220975521761144,
+        "no_answer_found": 0,
+        "reached_limit": 10,
+        "share": 0.62,
+        "total": 100
+      }
+    }
+  },
+  "quantization": "awq-int4",
+  "run_id": "316f4785-c1b3-4276-bd6e-997ace8161df",
+  "suite": "accuracy"
+}

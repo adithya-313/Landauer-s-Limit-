@@ -19,6 +19,7 @@ The CI pipeline runs via GitHub Actions (`.github/workflows/ci.yml`) on `ubuntu-
 - **Model Acquisition**: Restores or downloads `qwen2.5-0.5b-instruct-q4_k_m.gguf` from Hugging Face and verifies its SHA256 checksum.
 - **Docker Compose Stack**: Builds images and starts Postgres, Prometheus, Jaeger, Grafana, llama.cpp, and Gateway with healthcheck barriers.
 - **Smoke Validation**: Runs `scripts/ci_smoke.py` validating authenticated SSE token streaming from the gateway, Grafana database health, the request's trace in Jaeger (every stage present, stage times adding up to the total) and the link from the latency metric to that trace.
+- **Evaluation Rehearsal**: Runs `scripts/run_evaluation.py rehearse` (three real questions through the gateway, stored in Postgres and removed again), `drift_import.py`, and `make test-db`.
 - **Cleanup**: Purges containers, networks, and named/anonymous volumes via `docker compose down --volumes`.
 
 ---
@@ -29,6 +30,8 @@ The test runner separates fast, deterministic CPU checks from hardware-dependent
 
 - **`make test-ci`**:
   Runs `pytest -m "not gpu"` against deterministic CPU-only unit and integration tests. No CUDA hardware or live model engines are required.
+- **`make test-db`**:
+  Runs `tests/test_evaluation_database.py`, which needs a real Postgres server. `LANDAUER_TEST_DSN` is its address. CI runs it in Job 2 against the Postgres of the stack.
 - **`make test-gpu`**:
   Runs `pytest -m gpu` against GPU-dependent test scripts (`tests/test_gpu_scripts.py`, `test_live_streaming.py`). Requires local CUDA hardware, NVIDIA drivers, and live inference endpoints.
 

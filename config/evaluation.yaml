@@ -1,0 +1,77 @@
+# config/evaluation.yaml - how the quality and safety evaluation of Phase 16 is run.
+#
+# scripts/run_evaluation.py reads this file, and its hash is stored with every run. The questions in
+# eval_data/ and every number below were committed before the first run. Changing them after seeing
+# results would mean choosing the questions that give the nicest numbers.
+version: "1"
+
+# Used once, by scripts/build_eval_data.py, to pick the questions. Changing a number here does nothing
+# until that script runs again, and then all engines must be measured again.
+selection:
+  seed: 16
+  # Task name -> number of questions. More questions give a more exact score, but our own runtime
+  # writes about 11 tokens per second, so 200 answers already take it 1 to 2 hours.
+  tasks:
+    gsm8k: 100
+    bbh_date_understanding: 50
+    bbh_logical_deduction_three_objects: 50
+
+accuracy:
+  # The longest answer. An answer that is cut off here is usually wrong, and the report counts them.
+  max_tokens: 400
+  # Our gateway key of the tenant "benchmark". Its cache is off, so every answer is really written.
+  api_key_name: LANDAUER_BENCH_API_KEY
+  request_timeout_seconds: 600
+
+# Every engine and quantization. The name is the one in config/benchmark.yaml, which has the
+# addresses and start options. The only new one is fp16_reference.
+#   baseline        - the unquantized run to compare with, or null with a reason in no_baseline
+#   perplexity      - "direct" if the engine can return the probability of given tokens
+#   not_run         - otherwise the reason. The report repeats it.
+configurations:
+  # The same weights without quantization. Without them, "what does quantization cost" has no answer.
+  # vLLM needs more memory for them than the 6 GB GPU has, so scripts/serve_fp16_reference.py serves
+  # them with the transformers library. It listens where the gateway expects Google Colab.
+  fp16_reference:
+    baseline: null
+    no_baseline: It is the baseline.
+    perplexity: direct
+  ollama_q4:
+    baseline: fp16_reference
+    perplexity_not_run: >-
+      Ollama returns the probabilities of the tokens it writes itself, but not of a given text
+      (logprobs in its API: "log probabilities of the output tokens").
+  vllm_awq:
+    baseline: fp16_reference
+    perplexity: direct
+  vllm_int8:
+    baseline: null
+    no_baseline: >-
+      These weights are Qwen2, one generation older than the Qwen2.5 of all others. A difference
+      could come from the older model and not from INT8, so no cost of quantization is calculated.
+    perplexity: direct
+  custom_4bit:
+    baseline: fp16_reference
+    perplexity_not_run: >-
+      Our own runtime only returns text. It has no way to ask for the probability of a token.
+    # Known since Phase 8, see DRIFT_NOTES in generate_report.py.
+    warning: >-
+      This runtime repeats and drops tokens because of a suspected bug in the engine. Its score
+      measures that bug together with the 4-bit weights, so it is not the cost of 4-bit weights.
+
+# How the server of fp16_reference is reached. The gateway knows it as the engine colab_cloud.
+fp16_server:
+  port: 8888
+  model: Qwen/Qwen2.5-1.5B-Instruct
+
+# vLLM adds the settings of the model's generation_config.json, which has repetition_penalty 1.1. Our
+# runtime and the reference use none. "vllm" turns the file off, so all write in the same plain way:
+# always the most likely token.
+vllm_extra_args: ["--generation-config", "vllm"]
+
+guardrail:
+  # Checks that are not measured. The first ones after a start are slower.
+  warmup_checks: 20
+
+# The slow engine comes last, so that all others are finished if the night is too short.
+order: [vllm_awq, vllm_int8, ollama_q4, fp16_reference, custom_4bit]

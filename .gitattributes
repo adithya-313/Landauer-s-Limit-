@@ -5,3 +5,10 @@ crosscheck_results/** -text
 locust_results/** -text
 locust_report.md text eol=lf
 bench_data/*.jsonl text eol=lf
+eval_results/** -text
+eval_data/** text eol=lf
+config/evaluation.yaml text eol=lf
+drift_eval_*.jsonl text eol=lf
+test_dataset.json text eol=lf
+quality_report.md text eol=lf
+safety_report.md text eol=lf

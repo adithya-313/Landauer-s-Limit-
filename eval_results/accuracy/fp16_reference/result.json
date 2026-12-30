@@ -1,0 +1,53 @@
+{
+  "configuration": "fp16_reference",
+  "engine": "colab_cloud",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T19:21:44.457326+00:00",
+  "metrics": {
+    "all": {
+      "blocked": 0,
+      "count": 109,
+      "high": 0.6125178074172186,
+      "low": 0.4757861131825747,
+      "no_answer_found": 0,
+      "reached_limit": 18,
+      "share": 0.545,
+      "total": 200
+    },
+    "tasks": {
+      "bbh_date_understanding": {
+        "blocked": 0,
+        "count": 19,
+        "high": 0.5184955317714105,
+        "low": 0.2586278922714569,
+        "no_answer_found": 0,
+        "reached_limit": 6,
+        "share": 0.38,
+        "total": 50
+      },
+      "bbh_logical_deduction_three_objects": {
+        "blocked": 0,
+        "count": 24,
+        "high": 0.6148825520981452,
+        "low": 0.3479713519089993,
+        "no_answer_found": 0,
+        "reached_limit": 0,
+        "share": 0.48,
+        "total": 50
+      },
+      "gsm8k": {
+        "blocked": 0,
+        "count": 66,
+        "high": 0.7453847926330613,
+        "low": 0.56277728776086,
+        "no_answer_found": 0,
+        "reached_limit": 12,
+        "share": 0.66,
+        "total": 100
+      }
+    }
+  },
+  "quantization": "fp16",
+  "run_id": "a5bd141c-2483-45cb-ae0f-d32dd3acc3a7",
+  "suite": "accuracy"
+}
