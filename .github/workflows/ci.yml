@@ -205,11 +205,28 @@ jobs:
           pip install pydantic asyncpg
           python3 scripts/run_load_crosscheck.py rehearse llamacpp_local
 
+      - name: 9d rehearse the evaluation
+        # Asks the CI engine three real questions through the gateway, scores the answers and stores
+        # them in Postgres. Then loads the drift scores of Phase 8. The numbers are not kept.
+        run: |
+          python3 scripts/run_evaluation.py rehearse llamacpp_local
+          python3 drift_import.py
+
       - name: 10 check schema parity
         # Validates schema parity between baseline SQL init and fresh Alembic migrations.
         run: |
           pip install -r requirements-migrations.lock
           python3 scripts/check_schema_parity.py -f docker-compose.yml -f docker-compose.ci.yml
+
+      - name: 10b test the evaluation tables and jobs
+        # These tests need a real Postgres, so they use the one of the stack. Each test creates a
+        # database of its own. Step 10 has installed Alembic, which creates the tables.
+        run: |
+          pip install pytest==8.4.2
+          PORT=5432
+          PASSWORD=$(grep '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)
+          export LANDAUER_TEST_DSN="postgresql://landauer:${PASSWORD}@127.0.0.1:${PORT}/landauer"
+          make test-db
 
       - name: 11 diagnostic container logs on failure
         # Dumps container status and recent logs to simplify debugging on CI failures.
