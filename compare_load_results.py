@@ -37,8 +37,13 @@ REPORT_PATH = REPO_ROOT / "locust_report.md"
 
 # How far the two mean response times may be apart, in percent of the orchestrator's value.
 #
-# NOT DERIVED YET. The laptop has to run "scripts/run_load_crosscheck.py all" first.
-TOLERANCE_PERCENT: Optional[float] = None
+# Derived from three repetitions with one user on ollama_q4, laptop, 2026-12-30:
+#   Locust         276.7, 277.4, 280.4 ms    mean 278.1    slowest minus fastest:  3.7 ms
+#   orchestrator   292.0, 264.2, 271.0 ms    mean 275.7    slowest minus fastest: 27.9 ms
+#   difference between the two means: 2.4 ms
+#   (2.4 + 3.7 + 27.9) / 275.7 = 12.3%, and rounded up from the exact numbers 12.4%
+# After new repetitions: "python compare_load_results.py --derive" shows the new numbers.
+TOLERANCE_PERCENT = 12.4
 
 
 @dataclass
@@ -49,6 +54,8 @@ class Level:
     cached: int  # how many of them came from the cache
     failed: int
     mean_ms: Optional[float]  # mean time until the whole answer arrived. None without any answer.
+    engine_ms: Optional[float] = None  # the same, only for answers written by the engine
+    run_id: str = ""  # only for the orchestrator, to find its requests in the gateway's log
 
 
 @dataclass
@@ -61,6 +68,10 @@ class Session:
     health: dict[str, Any]
     locust: dict[int, Level]
     orchestrator: dict[int, Level]
+    # From scripts/extract_gateway_view.py: what the gateway itself recorded. None if missing.
+    gateway_view: Optional[dict[str, Any]] = None
+    # Requests that crashed inside Locust. They are missing in its statistics.
+    lost_by_locust: int = 0
 
 
 @dataclass
@@ -99,6 +110,7 @@ def read_locust_stats(path: Path) -> dict[int, Level]:
     """
     counts: dict[int, dict[str, int]] = {}
     total_ms: dict[int, float] = {}
+    engine_ms: dict[int, float] = {}
     with path.open(encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):
             if row["Name"] == "Aggregated":
@@ -109,12 +121,23 @@ def read_locust_stats(path: Path) -> dict[int, Level]:
             total_ms.setdefault(users, 0.0)
             if kind != "failed":
                 total_ms[users] += count * float(row["Average Response Time"])
+            if kind == "engine":
+                engine_ms[users] = float(row["Average Response Time"])
     levels = {}
     for users, kinds in counts.items():
         answered = kinds["engine"] + kinds["cache"]
         mean_ms = total_ms[users] / answered if answered else None
-        levels[users] = Level(answered, kinds["cache"], kinds["failed"], mean_ms)
+        levels[users] = Level(answered, kinds["cache"], kinds["failed"], mean_ms, engine_ms.get(users))
     return levels
+
+
+def count_lost_requests(stats_path: Path) -> int:
+    """Adds up the "..._exceptions.csv" that Locust writes beside its statistics."""
+    path = stats_path.with_name(stats_path.name.replace("_stats.csv", "_exceptions.csv"))
+    if not path.is_file():
+        return 0
+    with path.open(encoding="utf-8", newline="") as file:
+        return sum(int(row["Count"]) for row in csv.DictReader(file))
 
 
 def read_orchestrator_records(path: Path) -> Level:
@@ -124,7 +147,10 @@ def read_orchestrator_records(path: Path) -> Level:
     good = [r for r in records if r["status_code"] == 200 and not r.get("error")]
     cached = sum(1 for r in good if r.get("cache") == "HIT")
     mean_ms = sum(r["latency_ms"] for r in good) / len(good) if good else None
-    return Level(len(good), cached, len(records) - len(good), mean_ms)
+    by_engine = [r["latency_ms"] for r in good if r.get("cache") != "HIT"]
+    engine_ms = sum(by_engine) / len(by_engine) if by_engine else None
+    run_id = records[0].get("run_metadata", {}).get("run_id", "") if records else ""
+    return Level(len(good), cached, len(records) - len(good), mean_ms, engine_ms, run_id)
 
 
 def load_sessions(results_dir: Path = RESULTS_DIR, root: Path = REPO_ROOT) -> list[Session]:
@@ -133,6 +159,7 @@ def load_sessions(results_dir: Path = RESULTS_DIR, root: Path = REPO_ROOT) -> li
     for manifest_path in sorted(results_dir.rglob("manifest.json")):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         details = manifest["load_crosscheck"]
+        view_path = manifest_path.parent / "gateway_view.json"
         sessions.append(Session(
             folder=manifest_path.parent, details=details, manifest=manifest,
             health=json.loads((manifest_path.parent / "health.json").read_text(encoding="utf-8")),
@@ -141,6 +168,8 @@ def load_sessions(results_dir: Path = RESULTS_DIR, root: Path = REPO_ROOT) -> li
                 int(users): read_orchestrator_records(root / path)
                 for users, path in details["orchestrator_files"].items()
             },
+            gateway_view=json.loads(view_path.read_text(encoding="utf-8")) if view_path.is_file() else None,
+            lost_by_locust=count_lost_requests(root / details["locust_stats"]),
         ))
     return sessions
 
@@ -238,6 +267,33 @@ def pair_table(pairs: list[Pair], tolerance_percent: float) -> list[str]:
     return lines
 
 
+def witness_table(sessions: list[Session]) -> list[str]:
+    """Compares each tool with the gateway's own record of the same requests."""
+    lines = [
+        "| Engine | Users | Locust ms | Gateway about Locust ms | Orchestrator ms "
+        "| Gateway about orchestrator ms |",
+        "|---|---|---|---|---|---|",
+    ]
+
+    def show(tool_ms: Optional[float], gateway_ms: Optional[float]) -> str:
+        if tool_ms is None or gateway_ms is None:
+            return f"{show_ms(tool_ms)} | {show_ms(gateway_ms)}"
+        return f"{show_ms(tool_ms)} | {show_ms(gateway_ms)} ({(gateway_ms - tool_ms) / tool_ms:+.1%})"
+
+    for session in sessions:
+        view = session.gateway_view
+        if session.details["label"] != "ramp" or view is None:
+            continue
+        for users, ours in sorted(session.orchestrator.items()):
+            locust = session.locust.get(users, Level(0, 0, 0, None))
+            lines.append(
+                f"| {session.details['configuration']} | {users} "
+                f"| {show(locust.engine_ms, view['locust'][str(users)]['mean_ms'])} "
+                f"| {show(ours.engine_ms, view['orchestrator'][str(users)]['mean_ms'])} |"
+            )
+    return lines
+
+
 def health_table(sessions: list[Session]) -> list[str]:
     """One line per ramp: were all services healthy, and did a circuit breaker open?"""
     lines = [
@@ -260,7 +316,7 @@ def health_table(sessions: list[Session]) -> list[str]:
 
 
 def build_report(
-    sessions: list[Session], tolerance_percent: float, explanations: dict[str, str]
+    sessions: list[Session], tolerance_percent: float, explanations: dict[str, Any]
 ) -> tuple[str, list[str]]:
     """Returns the text of locust_report.md and the keys of flagged pairs without an explanation."""
     derived = derive_tolerance(sessions)
@@ -301,6 +357,21 @@ def build_report(
         lines += ["## Flagged pairs", ""]
         lines += [f"- **{pair.key} users**: {explanations.get(pair.key, 'NOT EXPLAINED YET')}" for pair in flagged]
         lines.append("")
+    lost = [f"{s.lost_by_locust} with {s.details['configuration']}" for s in sessions if s.lost_by_locust]
+    if lost:
+        lines += [f"Requests that Locust lost and that are missing in its columns: {', '.join(lost)}.", ""]
+    if any(session.gateway_view for session in sessions):
+        lines += [
+            "## The gateway as a third witness", "",
+            "The gateway records the duration of every request itself. If a tool agrees with it, the",
+            "tool measured correctly, and a difference between the tools comes from the engine. Only",
+            "answers written by the engine. In brackets: how far the gateway is from the tool.", "",
+            *witness_table(sessions), "",
+            "The gateway cannot see how long a request waits before the gateway starts with it. With",
+            "many users in front of vLLM this is a part of the time, for both tools alike.", "",
+        ]
+    if explanations.get("notes"):
+        lines += ["## Notes", "", *(f"- {note}" for note in explanations["notes"]), ""]
     lines += [
         "## Tolerance",
         "",
@@ -352,7 +423,7 @@ def main() -> int:
         return 1
 
     explanations_path = RESULTS_DIR / "explanations.yaml"
-    explanations: dict[str, str] = {}
+    explanations: dict[str, Any] = {}
     if explanations_path.is_file():
         explanations = yaml.safe_load(explanations_path.read_text(encoding="utf-8")) or {}
     text, unexplained = build_report(sessions, TOLERANCE_PERCENT, explanations)

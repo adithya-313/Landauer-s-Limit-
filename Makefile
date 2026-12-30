@@ -41,7 +41,8 @@ TYPECHECK_MODULES := \
 	scripts/serve_custom_runtime.py \
 	scripts/build_serving_report.py \
 	compare_load_results.py \
-	scripts/run_load_crosscheck.py
+	scripts/run_load_crosscheck.py \
+	scripts/extract_gateway_view.py
 
 # CI test files executed in headless, CPU-only environments
 CI_TEST_FILES := \

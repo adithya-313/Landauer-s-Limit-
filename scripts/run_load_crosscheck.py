@@ -15,6 +15,7 @@ A session is stored in crosscheck_results/<engine>/<session>/:
     orchestrator_<users>.jsonl.gz   the orchestrator's own records, packed
     health.json                     state of the services, circuit breakers and GPU load
     manifest.json                   code version, settings and file hashes. Written last.
+    gateway_view.json               only for ramps: what the gateway itself recorded
 Locust's CSV files go to locust_results/, and the manifest names them.
 
 It can be stopped at any time. Started again, it skips every session that has a manifest.
@@ -59,6 +60,7 @@ import compare_load_results as compare  # noqa: E402
 import model_manifest  # noqa: E402
 import run_with_manifest as manifests  # noqa: E402
 from scripts import run_open_loop_bench as bench  # noqa: E402
+from scripts import extract_gateway_view  # noqa: E402
 from scripts.build_bench_dataset import first_user_message  # noqa: E402
 from slo import load_slo  # noqa: E402
 
@@ -547,6 +549,7 @@ def command_all(session: bench.Session) -> None:
             problems.append(f"{name}: {type(exc).__name__}: {exc}")
             print(f"{name} stopped: {exc}", flush=True)
             bench.check_docker_answers()
+    extract_gateway_view.extract(extract_gateway_view.EVENTS_PATH)
     command_status(session)
     if problems:
         raise BenchmarkError("Not everything was measured:\n" + "\n".join(problems))

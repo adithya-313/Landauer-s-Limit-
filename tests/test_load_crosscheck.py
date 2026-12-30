@@ -27,6 +27,7 @@ import yaml
 import compare_load_results as compare
 import orchestrator
 from bench_config import load_benchmark_config
+from scripts import extract_gateway_view as gateway_view
 from scripts import run_load_crosscheck as crosscheck
 from semantic_cache import RuleExtractor
 
@@ -182,6 +183,24 @@ def test_locust_files_every_answer_under_the_right_name(
     assert (response.result == "success") == (not name.endswith("failed"))
 
 
+def test_locust_counts_a_request_that_crashes_locust_itself(locustfile: Any) -> None:
+    """Locust 2.32.4 raises AttributeError if an answer breaks off, and forgets the request."""
+    counted: list[dict[str, Any]] = []
+
+    def post(*_: Any, **__: Any) -> None:
+        raise AttributeError("'NoneType' object has no attribute 'url'")
+
+    user = locustfile.GatewayUser()
+    user.client = types.SimpleNamespace(post=post)
+    event = types.SimpleNamespace(fire=lambda **details: counted.append(details))
+    user.environment = types.SimpleNamespace(
+        runner=types.SimpleNamespace(target_user_count=10), events=types.SimpleNamespace(request=event)
+    )
+    user.ask("Hello?")
+    assert [request["name"] for request in counted] == ["10 users, failed"]
+    assert isinstance(counted[0]["exception"], TimeoutError)
+
+
 def test_orchestrator_notices_an_engine_error_inside_the_answer(tmp_path: Path) -> None:
     """Before Phase 15 it counted these as very fast good answers."""
     _, record = ask_with_orchestrator(tmp_path, b'data: {"content": " [Engine error: gone] "}')
@@ -314,8 +333,10 @@ def test_reading_locust_results(tmp_path: Path) -> None:
     path = tmp_path / "a_stats.csv"
     write_stats(path, [("10 users, engine", 90, 1000.0), ("10 users, cache", 10, 100.0),
                        ("10 users, failed", 5, 3.0), ("50 users, failed", 7, 3.0)])
+    (tmp_path / "a_exceptions.csv").write_text("Count,Message\n4,x\n2,y\n", encoding="utf-8")
+    assert compare.count_lost_requests(path) == 6
     assert compare.read_locust_stats(path) == {
-        10: compare.Level(answered=100, cached=10, failed=5, mean_ms=910.0),
+        10: compare.Level(answered=100, cached=10, failed=5, mean_ms=910.0, engine_ms=1000.0),
         50: compare.Level(answered=0, cached=0, failed=7, mean_ms=None),
     }
 
@@ -330,7 +351,7 @@ def test_reading_orchestrator_results(tmp_path: Path) -> None:
         {"status_code": 429, "latency_ms": 2.0},
         {"status_code": -1, "latency_ms": 120000.0, "error": "ReadTimeout"},
     ])
-    assert compare.read_orchestrator_records(path) == compare.Level(2, 1, 3, 500.0)
+    assert compare.read_orchestrator_records(path) == compare.Level(2, 1, 3, 500.0, engine_ms=900.0)
 
 
 def make_session(label: str, locust: dict[int, float], ours: dict[int, float]) -> compare.Session:
@@ -378,6 +399,81 @@ def test_report_flags_pairs_and_asks_for_explanations(repeated: list[compare.Ses
     assert "**engine_a 10 users**: Because." in text
     assert "| engine_a | 100 | no answer | 900.0 | - |" in text
     assert "not the primary benchmark" in text
+
+
+def test_the_gateway_as_third_witness(tmp_path: Path) -> None:
+    """Sorts Locust by time and the orchestrator by run ID, and leaves out cached and failed ones."""
+    def event(second: int, tenant: str, run_id: str, **other: Any) -> str:
+        return json.dumps({
+            "timestamp": f"2026-12-29T00:00:{second:02d}+00:00", "tenant_id": tenant, "run_id": run_id,
+            "ttft_ms": 100.0, "itl_ms": 10.0, "token_count": 41, "cache_hit": False, "outcome": "ok", **other,
+        })
+
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join([
+        event(1, "benchmark_locust", "live"),
+        event(2, "benchmark_locust", "live", cache_hit=True),
+        event(3, "benchmark_locust", "live", outcome="error"),
+        event(14, "benchmark_locust", "live", token_count=1),
+        event(30, "benchmark_cache", "run-1", itl_ms=None),
+        event(40, "benchmark_cache", "another run"),
+        event(59, "benchmark_locust", "live"),  # after the end of the session
+    ]), encoding="utf-8")
+    session = make_session("ramp", {1: 1.0, 10: 1.0}, {1: 1.0, 10: 1.0})
+    session.details["stages"] = [[1, 10], [10, 10]]
+    session.manifest.update(started_at="2026-12-29T00:00:00+00:00", finished_at="2026-12-29T00:00:50+00:00")
+    session.orchestrator[1].run_id = "run-1"
+    session.orchestrator[10].run_id = "run-2"
+    assert gateway_view.view_session(session, gateway_view.read_engine_answers(path)) == {
+        "locust": {"1": {"answers": 1, "mean_ms": 500.0}, "10": {"answers": 1, "mean_ms": 100.0}},
+        "orchestrator": {"1": {"answers": 1, "mean_ms": 100.0}, "10": {"answers": 0, "mean_ms": None}},
+    }
+
+
+# ---------------------------------------------------------------------------
+# The published results
+# ---------------------------------------------------------------------------
+
+def test_published_report_follows_from_the_committed_runs() -> None:
+    """The tolerance, the numbers and an explanation for every flagged pair."""
+    sessions = compare.load_sessions()
+    assert compare.derive_tolerance(sessions).tolerance_percent == compare.TOLERANCE_PERCENT
+    explanations = yaml.safe_load((compare.RESULTS_DIR / "explanations.yaml").read_text(encoding="utf-8"))
+    text, unexplained = compare.build_report(sessions, compare.TOLERANCE_PERCENT, explanations)
+    assert unexplained == []
+    assert text == compare.REPORT_PATH.read_text(encoding="utf-8")
+    assert "locust_report.md" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_one_user_agrees_where_there_are_enough_answers() -> None:
+    """
+    With one user and at least 100 answers, both tools agree within the tolerance.
+
+    custom_4bit has only about 30, too few for a stable mean. There the gateway's own record must
+    agree with both tools instead.
+    """
+    sessions = [s for s in compare.load_sessions() if s.details["label"] == "ramp"]
+    pairs = {pair.configuration: pair for pair in compare.make_pairs(sessions) if pair.users == 1}
+    assert set(pairs) == set(crosscheck.ORDER)
+    enough = {name for name, pair in pairs.items() if pair.locust.answered >= 100}
+    assert enough == {"ollama_q4", "vllm_awq", "vllm_int8"}
+    assert not any(compare.is_flagged(pairs[name], compare.TOLERANCE_PERCENT) for name in enough)
+
+    custom = next(s for s in sessions if s.details["configuration"] == "custom_4bit")
+    assert custom.gateway_view is not None
+    for users in (1, 10, 50, 100):
+        for name, levels in (("locust", custom.locust), ("orchestrator", custom.orchestrator)):
+            recorded = custom.gateway_view[name][str(users)]["mean_ms"]
+            assert levels[users].engine_ms == pytest.approx(recorded, rel=0.03)
+
+
+def test_services_stayed_healthy_during_every_ramp() -> None:
+    """No service problem and no open circuit breaker. Our own runtime has no Prometheus data."""
+    for session in compare.load_sessions():
+        assert session.health["checks"] > 0
+        assert session.health["problems"] == [] and session.health["breaker_trips"] == []
+        own_runtime = session.details["configuration"] == "custom_4bit"
+        assert session.health["gateway_up_share"] == (None if own_runtime else 1.0)
 
 
 def test_a_session_is_stored_once_and_only_when_complete(

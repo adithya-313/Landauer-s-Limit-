@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import random
 import sys
+import time
 from typing import Any, Optional
 
 from locust import HttpUser, LoadTestShape, constant, task
@@ -122,10 +123,23 @@ class GatewayUser(HttpUser):
             "tier": "premium",
             "max_tokens": MAX_TOKENS,
         }
-        with self.client.post(
-            "/v1/chat/completions", json=payload, headers={"X-API-Key": API_KEY},
-            timeout=TIMEOUT_SECONDS, catch_response=True,
-        ) as response:
+        started = time.perf_counter()
+        try:
+            request = self.client.post(
+                "/v1/chat/completions", json=payload, headers={"X-API-Key": API_KEY},
+                timeout=TIMEOUT_SECONDS, catch_response=True,
+            )
+        except AttributeError:
+            # A mistake in Locust 2.32.4: if an answer breaks off after its first line, Locust itself
+            # crashes ("NoneType has no attribute url") and does not count the request at all. The
+            # gateway sends the first line at once, so this hits every timeout. We count it here.
+            self.environment.events.request.fire(
+                request_type="POST", name=f"{users} users, failed", response_length=0,
+                response_time=(time.perf_counter() - started) * 1000,
+                exception=TimeoutError("the answer broke off or took too long"),
+            )
+            return
+        with request as response:
             body = response.content or b""
             kind = kind_of_answer(response.status_code, response.headers.get("X-Cache"), body)
             # Locust sorts its results by this name.
