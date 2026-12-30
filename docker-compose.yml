@@ -103,11 +103,41 @@ services:
     image: node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293
     command: ["echo", "frontend placeholder"]
 
-  # placeholder — later phase
+  # A load test that anyone can run. It only starts when asked for:
+  #   docker compose --profile load run --rm locust
+  # locustfile.py explains the settings and the result files.
   locust:
     profiles: ["load"]
     image: locustio/locust:2.32.4@sha256:27fcce7937515842cbd570d050d9666da626060f565d1a06cf1b8e3e47dffa78
-    command: ["echo", "locust placeholder"]
+    # On Linux, Locust's normal user may not write into a folder of the host.
+    user: root
+    mem_limit: 512m
+    environment:
+      - LOCUST_HOST=${LOCUST_HOST:-http://gateway:8080}
+      - LOCUST_ENGINE=${LOCUST_ENGINE:-vllm_local}
+      - LOAD_STAGES=${LOAD_STAGES:-}
+      - LANDAUER_LOCUST_API_KEY=${LANDAUER_LOCUST_API_KEY:-}
+      # A name for the result files. Without it, they are named after the engine.
+      - RUN_LABEL=${RUN_LABEL:-}
+    volumes:
+      - ./locustfile.py:/load/locustfile.py:ro
+      - ./test_dataset.json:/load/test_dataset.json:ro
+      - ./locust_results:/load/locust_results
+    working_dir: /load
+    # The shell adds the time to the file names ($$ is a normal $ for Compose).
+    # --stop-timeout: at the end, running requests may finish, up to their own limit of 120 s.
+    # --exit-code-on-error 0: failed requests are a result and not a broken test. The CSV has them.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec locust -f locustfile.py --headless --only-summary --stop-timeout 130
+        --exit-code-on-error 0
+        --csv "locust_results/$$(date -u +%Y%m%dT%H%M%SZ)_$${RUN_LABEL:-$$LOCUST_ENGINE}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      gateway:
+        condition: service_healthy
 
 volumes:
   pgdata:

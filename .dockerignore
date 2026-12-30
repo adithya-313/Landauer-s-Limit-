@@ -20,4 +20,6 @@ ci-models/
 
 
 bench_results/
+crosscheck_results/
+locust_results/
 bench_data/

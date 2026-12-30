@@ -1,4 +1,7 @@
 archive/** -text
 report.md text eol=lf
 bench_results/** -text
+crosscheck_results/** -text
+locust_results/** -text
+locust_report.md text eol=lf
 bench_data/*.jsonl text eol=lf

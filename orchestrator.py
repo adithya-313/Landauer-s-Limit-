@@ -44,6 +44,10 @@ API_KEY = os.environ.get("LANDAUER_API_KEY", "").strip()
 if not API_KEY:
     sys.exit("[orchestrator] Error: LANDAUER_API_KEY environment variable is missing or empty.")
 
+# The gateway writes this into the answer if the engine fails. The status is already 200 by then, so
+# without looking for it, a failed request would count as a very fast good one.
+ENGINE_ERROR_MARKER = b"[Engine error:"
+
 # Pool of diverse prompts to prevent semantic cache from trivially swallowing all load test traffic.
 _BENCH_PROMPTS = [
     "What is Docker?",
@@ -183,6 +187,7 @@ async def _send_single_request(
     ttft_seconds = None
     trace_id = None
     cache_status = None
+    answer = b""
 
     try:
         # The run id ties the gateway's own telemetry and traces to this benchmark run.
@@ -194,10 +199,14 @@ async def _send_single_request(
             async for chunk in response.aiter_bytes():
                 if ttft_seconds is None and chunk:
                     ttft_seconds = round(time.perf_counter() - t_start, 4)
+                answer += chunk
     except httpx.RequestError as exc:
         error_msg = str(exc) or type(exc).__name__
     finally:
         latency_ms = round((time.perf_counter() - t_start) * 1000, 2)
+
+    if error_msg is None and ENGINE_ERROR_MARKER in answer:
+        error_msg = "the engine failed during the answer"
 
     record = {
         "timestamp": time.time(),

@@ -47,6 +47,7 @@ def test_benchmark_tenants_have_the_right_cache_mode_and_no_quota(project: Path)
         for tenant_id, cache_mode, key_name in (
             ("benchmark", "off", "LANDAUER_BENCH_API_KEY"),
             ("benchmark_cache", "isolated", "LANDAUER_BENCH_CACHE_API_KEY"),
+            ("benchmark_locust", "isolated", "LANDAUER_LOCUST_API_KEY"),
         ):
             tenant = store.get(tenant_id)
             assert tenant is not None

@@ -1,0 +1,79 @@
+{
+  "concurrency": 1,
+  "config_files_missing": [],
+  "config_hashes": {
+    "config.yaml": "e686c5cf2afb07dab6238302653e43df9caa51e9c81f5b9a453bc02f961d9dc0",
+    "config/slo.yaml": "a49c45fbe58c8fb332f681b5e385e423db7880ab4ced3d47864da1d59c5eea13",
+    "deploy/gateway-config/config.yaml": "9a36d7fe08649a940b0b4bf9a2c9deb458755a51cd9f4bf94be2628d15485e0e",
+    "deploy/gateway-config/tenants.yaml": "9cf1559cab977c2dd7c0e1fef866e6e825c6020f8c988fe6b2b62efe82b7e57f",
+    "docker-compose.yml": "694bffb90501bc29e341dc66942abd4667e80bbe1260715b2521d19234ba7b3b",
+    "locustfile.py": "ec7495b5a0852abee34f20cf92e7c59b18aa01fedcac65f81183fd3232181ac1",
+    "models/manifest.yaml": "71369df976c61269c0346ba2f860e00fc51fd1e0722f297393ddc01a0ea53a94",
+    "orchestrator.py": "617983d006ae475dac1e4b8fe0c470aa9f4c541806bbf51bbd024bffb5e2e8e4",
+    "tenants.yaml": "47d355907e3028a7d0aa3cf7e92f9be4abeed0c4c7cd33a34d27250713726a70",
+    "test_dataset.json": "181fad1fd37fc594cd19c10c3aa1117455e5586d9e6234ca001661183aef713c"
+  },
+  "cuda_version": "13.2",
+  "duration_seconds": 245,
+  "engine": "llamacpp_local",
+  "engine_model": {
+    "id": "ollama/qwen2.5:1.5b",
+    "quantization": "Q4_K_M",
+    "revision": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b"
+  },
+  "finished_at": "2026-12-30T04:45:10.187550+00:00",
+  "git_commit": "ab2da7a9614cd4b8bfd24ff4776a2464358b5c73",
+  "git_dirty": false,
+  "gpu_driver": "595.71",
+  "gpu_info_error": null,
+  "gpu_name": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "injected_failure": null,
+  "load_crosscheck": {
+    "configuration": "ollama_q4",
+    "label": "tolerance_2",
+    "locust_first": false,
+    "locust_stats": "locust_results/20261230T044306Z_ollama_q4_tolerance_2_stats.csv",
+    "orchestrator_files": {
+      "1": "crosscheck_results/ollama_q4/tolerance_2/orchestrator_1.jsonl.gz"
+    },
+    "other_containers": {
+      "containers": 2,
+      "cpu_percent": 13.1
+    },
+    "stages": [
+      [
+        1,
+        120
+      ]
+    ]
+  },
+  "lockfile_hashes": {
+    "requirements-ci.lock": "f89f0dad86b5b885799dc37a1417b66c17b65d559af0bc43c5bac550d68b9a74",
+    "requirements-gateway.lock": "158d2f69b10025dc9af44661c3e533f2430a49f415b7c979d1181aa4036ac509",
+    "requirements-migrations.lock": "f4dc5380cef09115171c4f87970d20509a43a810bd8b9a79d8114aa1aa84fe11"
+  },
+  "model_revisions": {
+    "Qwen/Qwen2.5-0.5B-Instruct-GGUF": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "Qwen/Qwen2.5-1.5B-Instruct": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "Qwen/Qwen2.5-1.5B-Instruct-AWQ": "3ecffa0ceb27851800f45519bab9c457a04405e1",
+    "custom_runtime": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8": "980229dd1b72da88536f850553a1cb9187fabc83",
+    "ollama/qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+    "sentence-transformers/all-MiniLM-L6-v2": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+  },
+  "output_files": {
+    "crosscheck_results/ollama_q4/tolerance_2/health.json": "79f763f0958ceebe1fcfb622e4be1cd46c45396666284223bc9a2e4a078ad31c",
+    "crosscheck_results/ollama_q4/tolerance_2/orchestrator_1.jsonl.gz": "5ffbc8f42d164e6a5ec257808adfaa74949567a9d4526182b42cb805994b2bfc",
+    "locust_results/20261230T044306Z_ollama_q4_tolerance_2_exceptions.csv": "3e73e8f665731ee4e45a6a91202a31b06999f2c53240f14aee2532e0e0b42b09",
+    "locust_results/20261230T044306Z_ollama_q4_tolerance_2_failures.csv": "ecadae309edce3f98facc62c31013d2720c05029732a1bb3d8f288639ffc3736",
+    "locust_results/20261230T044306Z_ollama_q4_tolerance_2_stats.csv": "8c0b4c24397f98b7cafaa9ad6ae9869502e7fbbb44913d23c1e7100c71cb9dab",
+    "locust_results/20261230T044306Z_ollama_q4_tolerance_2_stats_history.csv": "4165b578ce17a52c2520b2774bab3238fd1514e2cb359e2eb07eab5e4588b185"
+  },
+  "quantization": "gguf-q4_k_m",
+  "routing_rule_set_version": null,
+  "run_id": "b5d11ebe-9dc3-40f2-bb2a-de825188f288",
+  "schema_version": 1,
+  "slo_version": "1",
+  "started_at": "2026-12-30T04:40:42.986423+00:00",
+  "version_notes": "routing rule set versions start in Phase 17"
+}

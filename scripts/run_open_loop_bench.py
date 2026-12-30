@@ -257,19 +257,23 @@ def check_docker_answers() -> None:
         raise DockerDownError("Docker does not answer. Restart Docker Desktop.")
 
 
-def check_free_memory(session: Session, configuration: Configuration) -> None:
+def check_free_memory(
+    session: Session, configuration: Configuration, client_gb: Optional[float] = None
+) -> None:
     """
     Raises BenchmarkError if Docker does not have enough free memory for our containers.
 
     All projects share Docker's memory. If we fill it, their containers stop working too. The
     number comes from inside a container, because only there Docker's own memory is visible.
 
+    client_gb is what the load generator needs, if it is not the usual one from benchmark.yaml.
+
     Example: vLLM needs 3.5 GB and the load generator 1.5 GB. With 4.2 GB free this stops here.
     """
     if session.local_client is not None:
         return
     client = session.config.client
-    needed_gb = client.client_memory_gb
+    needed_gb = client.client_memory_gb if client_gb is None else client_gb
     if configuration.server_args:
         needed_gb += client.engine_memory_gb
     command = ["docker", "run", "--rm", "--entrypoint", "cat", client.image, "/proc/meminfo"]
