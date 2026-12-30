@@ -88,6 +88,21 @@ async def store_run(connection: Any, folder: Path) -> str | None:
     return result["run_id"]
 
 
+async def remove_run(dsn: str, run_id: str) -> None:
+    """
+    Removes one run from all tables. Only for rehearsals, whose numbers mean nothing.
+
+    The order matters: the database refuses to delete a row while another one still points to it.
+    """
+    connection: Any = await asyncpg.connect(dsn)
+    try:
+        async with connection.transaction():
+            for table in ("eval_items", "eval_results", "run_manifests"):
+                await connection.execute(f"DELETE FROM {table} WHERE run_id = $1", run_id)
+    finally:
+        await connection.close()
+
+
 async def store_reasons(connection: Any, settings: EvaluationConfig) -> None:
     """
     Stores one "not run" row for everything that is not measured, and removes outdated ones.

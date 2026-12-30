@@ -671,16 +671,25 @@ def command_rehearse(evaluation: Evaluation, engine: str) -> None:
     Asks a running engine three real questions through the running gateway and stores the result.
 
     Everything is real except the number of questions, so mistakes with addresses, keys, files and
-    the database show up here and not on the laptop at night.
+    the database show up here and not on the laptop at night. The result is removed from the database
+    again. Otherwise a console would show the score of three questions as if it were a real one.
     """
+    from eval_store import database_address, remove_run, store_evaluation
+
     evaluation.session.rehearsal = True
     evaluation.session.results_dir = REPO_ROOT / "runs" / "evaluation_rehearsal"
     shutil.rmtree(evaluation.results_dir, ignore_errors=True)
     configuration = find_configuration(evaluation, "ollama_q4").model_copy(update={"engine": engine})
     questions = eval_config.load_tasks()
     one_per_task = [next(q for q in questions if q["task"] == task) for task in evaluation.settings.selection.tasks]
-    show(run_accuracy(evaluation, "ollama_q4", configuration, "rehearsal", one_per_task))
-    command_store(evaluation)
+    result = run_accuracy(evaluation, "ollama_q4", configuration, "rehearsal", one_per_task)
+    show(result)
+    dsn = database_address(evaluation.session.env)
+    added = asyncio.run(store_evaluation(evaluation.results_dir, evaluation.settings, dsn))
+    if added != [result["run_id"]]:
+        raise BenchmarkError(f"The result did not arrive in Postgres. New runs: {added}")
+    asyncio.run(remove_run(dsn, result["run_id"]))
+    print("The result was stored in Postgres and removed again.")
 
 
 def main() -> int:
@@ -717,7 +726,7 @@ def main() -> int:
             command_rehearse(evaluation, args.suite)
         else:
             command_status(evaluation)
-    except BenchmarkError as exc:
+    except (BenchmarkError, ValueError) as exc:  # ValueError: a settings or question file is wrong.
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     return 0

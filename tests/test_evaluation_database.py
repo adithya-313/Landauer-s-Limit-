@@ -199,6 +199,16 @@ def test_results_are_stored_once_with_items_and_reasons(dsn: str, tmp_path: Path
     assert all(len(row["reason"]) > 20 for row in reasons)
 
 
+def test_a_rehearsal_can_be_removed_without_touching_other_runs(dsn: str, tmp_path: Path) -> None:
+    rehearsal, real = save_cache_run(tmp_path / "a"), save_cache_run(tmp_path / "b")
+    for folder in ("a", "b"):
+        asyncio.run(eval_store.store_evaluation(tmp_path / folder, SETTINGS, dsn))
+    asyncio.run(eval_store.remove_run(dsn, rehearsal["run_id"]))
+    for table in ("eval_items", "eval_results", "run_manifests"):
+        rows = fetch(dsn, f"SELECT DISTINCT run_id FROM {table} WHERE run_id IS NOT NULL")
+        assert rows == [{"run_id": real["run_id"]}]
+
+
 def test_a_run_that_cannot_be_stored_leaves_no_trace(dsn: str, tmp_path: Path) -> None:
     """The manifest is written first. If a later part fails, it must be gone again."""
     save_cache_run(tmp_path)
