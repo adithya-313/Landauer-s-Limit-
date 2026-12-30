@@ -72,6 +72,10 @@ REQUIRED_TABLES: Tuple[str, ...] = (
     "CREATE TABLE public.alembic_version",
     "CREATE TABLE public.usage_events",
     "CREATE TABLE public.open_loop_results",
+    "CREATE TABLE public.drift_scores",
+    "CREATE TABLE public.eval_results",
+    "CREATE TABLE public.eval_items",
+    "CREATE TABLE public.eval_jobs",
 )
 
 

@@ -24,6 +24,9 @@ ENGINE_MODEL_IDS: Dict[str, str] = {
     "llamacpp_local": "ollama/qwen2.5:1.5b",
     "colab_cloud": "Qwen/Qwen2.5-1.5B-Instruct",
     "custom_runtime": "custom_runtime",
+    # Not an engine that writes answers: the small model behind the guardrail and the semantic
+    # cache. Phase 16 measures them, and their results need a manifest too.
+    "guardrail_embedder": "sentence-transformers/all-MiniLM-L6-v2",
 }
 
 REQUIRED_MANIFEST_FIELDS: Tuple[str, ...] = (
