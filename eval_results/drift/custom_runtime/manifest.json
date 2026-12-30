@@ -1,0 +1,57 @@
+{
+  "concurrency": 1,
+  "config_files_missing": [],
+  "config_hashes": {
+    "config.yaml": "e686c5cf2afb07dab6238302653e43df9caa51e9c81f5b9a453bc02f961d9dc0",
+    "config/slo.yaml": "a49c45fbe58c8fb332f681b5e385e423db7880ab4ced3d47864da1d59c5eea13",
+    "deploy/gateway-config/config.yaml": "9a36d7fe08649a940b0b4bf9a2c9deb458755a51cd9f4bf94be2628d15485e0e",
+    "deploy/gateway-config/tenants.yaml": "9cf1559cab977c2dd7c0e1fef866e6e825c6020f8c988fe6b2b62efe82b7e57f",
+    "models/manifest.yaml": "71369df976c61269c0346ba2f860e00fc51fd1e0722f297393ddc01a0ea53a94",
+    "tenants.yaml": "47d355907e3028a7d0aa3cf7e92f9be4abeed0c4c7cd33a34d27250713726a70"
+  },
+  "cuda_version": null,
+  "drift_import": {
+    "imported_at": "2026-12-30T20:52:54.313035+00:00",
+    "note": "Imported from the files of Phase 8. Phase 8 did not record this: duration, GPU and the commit of the measurement. git_commit, lockfile_hashes and config_hashes are those of the import.",
+    "scores": 20
+  },
+  "duration_seconds": 0,
+  "engine": "custom_runtime",
+  "engine_model": {
+    "id": "custom_runtime",
+    "quantization": "bnb-4bit-on-load",
+    "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+  },
+  "finished_at": "2026-11-11T17:56:53.071104+00:00",
+  "git_commit": "0819d9b48b3c96155ca0137c9732a4b7e91b629c",
+  "git_dirty": false,
+  "gpu_driver": null,
+  "gpu_info_error": "Phase 8 did not record this",
+  "gpu_name": null,
+  "injected_failure": null,
+  "lockfile_hashes": {
+    "requirements-ci.lock": "f89f0dad86b5b885799dc37a1417b66c17b65d559af0bc43c5bac550d68b9a74",
+    "requirements-gateway.lock": "158d2f69b10025dc9af44661c3e533f2430a49f415b7c979d1181aa4036ac509",
+    "requirements-migrations.lock": "f4dc5380cef09115171c4f87970d20509a43a810bd8b9a79d8114aa1aa84fe11"
+  },
+  "model_revisions": {
+    "Qwen/Qwen2.5-0.5B-Instruct-GGUF": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "Qwen/Qwen2.5-1.5B-Instruct": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "Qwen/Qwen2.5-1.5B-Instruct-AWQ": "3ecffa0ceb27851800f45519bab9c457a04405e1",
+    "custom_runtime": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "neuralmagic/Qwen2-1.5B-Instruct-quantized.w8a8": "980229dd1b72da88536f850553a1cb9187fabc83",
+    "ollama/qwen2.5:1.5b": "65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b",
+    "sentence-transformers/all-MiniLM-L6-v2": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+  },
+  "output_files": {
+    "drift_eval_reference.jsonl": "b1ec916c3f8af7de2b976d700569a4d443e5ee5801607396f98e7541d0dcd9c4",
+    "drift_eval_results.jsonl": "48f485fb3842001c9b4348ad1d2f8a583f682418eb0e6b5db7c7f1566f545761"
+  },
+  "quantization": "int4",
+  "routing_rule_set_version": null,
+  "run_id": "ab11cc62-a43d-593a-bdc2-f78fcfcff822",
+  "schema_version": 1,
+  "slo_version": "1",
+  "started_at": "2026-11-11T17:56:53.071104+00:00",
+  "version_notes": "routing rule set versions start in Phase 17"
+}

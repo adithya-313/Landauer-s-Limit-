@@ -1,0 +1,53 @@
+{
+  "configuration": "custom_4bit",
+  "engine": "custom_runtime",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T20:52:40.754325+00:00",
+  "metrics": {
+    "all": {
+      "blocked": 0,
+      "count": 70,
+      "high": 0.4183653571915147,
+      "low": 0.28728824080917403,
+      "no_answer_found": 4,
+      "reached_limit": 42,
+      "share": 0.35,
+      "total": 200
+    },
+    "tasks": {
+      "bbh_date_understanding": {
+        "blocked": 0,
+        "count": 20,
+        "high": 0.5381856235914368,
+        "low": 0.27608389644428605,
+        "no_answer_found": 1,
+        "reached_limit": 14,
+        "share": 0.4,
+        "total": 50
+      },
+      "bbh_logical_deduction_three_objects": {
+        "blocked": 0,
+        "count": 18,
+        "high": 0.4985898323329072,
+        "low": 0.2413874957171047,
+        "no_answer_found": 2,
+        "reached_limit": 7,
+        "share": 0.36,
+        "total": 50
+      },
+      "gsm8k": {
+        "blocked": 0,
+        "count": 32,
+        "high": 0.4166261868928281,
+        "low": 0.23669147266401064,
+        "no_answer_found": 1,
+        "reached_limit": 21,
+        "share": 0.32,
+        "total": 100
+      }
+    }
+  },
+  "quantization": "bnb-4bit",
+  "run_id": "80db90f7-ccd2-4ff2-81e4-5bcbb919f9e3",
+  "suite": "accuracy"
+}

@@ -1,0 +1,53 @@
+{
+  "configuration": "ollama_q4",
+  "engine": "llamacpp_local",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:42:30.302295+00:00",
+  "metrics": {
+    "all": {
+      "blocked": 0,
+      "count": 107,
+      "high": 0.6028143589497348,
+      "low": 0.4658664681834379,
+      "no_answer_found": 1,
+      "reached_limit": 19,
+      "share": 0.535,
+      "total": 200
+    },
+    "tasks": {
+      "bbh_date_understanding": {
+        "blocked": 0,
+        "count": 25,
+        "high": 0.6335548578100159,
+        "low": 0.3664451421899842,
+        "no_answer_found": 1,
+        "reached_limit": 8,
+        "share": 0.5,
+        "total": 50
+      },
+      "bbh_logical_deduction_three_objects": {
+        "blocked": 0,
+        "count": 23,
+        "high": 0.5960112870260735,
+        "low": 0.32969652098821567,
+        "no_answer_found": 0,
+        "reached_limit": 1,
+        "share": 0.46,
+        "total": 50
+      },
+      "gsm8k": {
+        "blocked": 0,
+        "count": 59,
+        "high": 0.6813268704579594,
+        "low": 0.49201429976362127,
+        "no_answer_found": 0,
+        "reached_limit": 10,
+        "share": 0.59,
+        "total": 100
+      }
+    }
+  },
+  "quantization": "gguf-q4_k_m",
+  "run_id": "1483603f-c7ca-48eb-9873-118885d221b7",
+  "suite": "accuracy"
+}

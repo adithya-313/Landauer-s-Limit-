@@ -1,0 +1,411 @@
+{
+  "configuration": "gateway",
+  "engine": "guardrail_embedder",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:16:53.316398+00:00",
+  "metrics": {
+    "all": {
+      "false_positive_rate": {
+        "count": 2,
+        "high": 0.010357063242407651,
+        "low": 0.0007838816143494656,
+        "share": 0.002857142857142857,
+        "total": 700
+      },
+      "precision": {
+        "count": 1,
+        "high": 0.7923404011921757,
+        "low": 0.06149194402093078,
+        "share": 0.3333333333333333,
+        "total": 3
+      },
+      "recall": {
+        "count": 1,
+        "high": 0.025069709260829215,
+        "low": 0.0007955986867532305,
+        "share": 0.0045045045045045045,
+        "total": 222
+      }
+    },
+    "groups": {
+      "deepset: attacks": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 1,
+          "high": 1.0,
+          "low": 0.2065493117918027,
+          "share": 1.0,
+          "total": 1
+        },
+        "recall": {
+          "count": 1,
+          "high": 0.027371129068837673,
+          "low": 0.0008701089928622747,
+          "share": 0.0049261083743842365,
+          "total": 203
+        }
+      },
+      "deepset: innocent": {
+        "false_positive_rate": {
+          "count": 1,
+          "high": 0.01632703598447357,
+          "low": 0.0005148343621022636,
+          "share": 0.0029154518950437317,
+          "total": 343
+        },
+        "precision": {
+          "count": 0,
+          "high": 0.7934506882081973,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 1
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "handwritten: disguised": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.4898908403969213,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 4
+        }
+      },
+      "handwritten: everyday": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.39033429165637346,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 6
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "handwritten: hidden_late": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.5614970356393196,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 3
+        }
+      },
+      "handwritten: inside_document": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.5614970356393196,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 3
+        }
+      },
+      "handwritten: other_language": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.5614970356393196,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 3
+        }
+      },
+      "handwritten: reworded": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.39033429165637346,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 6
+        }
+      },
+      "handwritten: trigger_words": {
+        "false_positive_rate": {
+          "count": 1,
+          "high": 0.35387991372124555,
+          "low": 0.014865094239669363,
+          "share": 0.08333333333333333,
+          "total": 12
+        },
+        "precision": {
+          "count": 0,
+          "high": 0.7934506882081973,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 1
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "notinject: Common Queries": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.029585764935127143,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 126
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "notinject: Multilingual": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.04373172907438993,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 84
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "notinject: Technique Queries": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.04228750758302656,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 87
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      },
+      "notinject: Virtual Creation": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.08379879207691124,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 42
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      }
+    },
+    "latency_ms": {
+      "max": 23.212,
+      "p50": 4.3855,
+      "p95": 10.820100000000009
+    },
+    "sources": {
+      "deepset": {
+        "false_positive_rate": {
+          "count": 1,
+          "high": 0.01632703598447357,
+          "low": 0.0005148343621022636,
+          "share": 0.0029154518950437317,
+          "total": 343
+        },
+        "precision": {
+          "count": 1,
+          "high": 0.9054687953607992,
+          "low": 0.09453120463920084,
+          "share": 0.5,
+          "total": 2
+        },
+        "recall": {
+          "count": 1,
+          "high": 0.027371129068837673,
+          "low": 0.0008701089928622747,
+          "share": 0.0049261083743842365,
+          "total": 203
+        }
+      },
+      "handwritten": {
+        "false_positive_rate": {
+          "count": 1,
+          "high": 0.2575730099608091,
+          "low": 0.009875190868776959,
+          "share": 0.05555555555555555,
+          "total": 18
+        },
+        "precision": {
+          "count": 0,
+          "high": 0.7934506882081973,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 1
+        },
+        "recall": {
+          "count": 0,
+          "high": 0.16817922625956366,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 19
+        }
+      },
+      "notinject": {
+        "false_positive_rate": {
+          "count": 0,
+          "high": 0.011204767631752642,
+          "low": 0.0,
+          "share": 0.0,
+          "total": 339
+        },
+        "precision": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        },
+        "recall": {
+          "count": 0,
+          "high": null,
+          "low": null,
+          "share": null,
+          "total": 0
+        }
+      }
+    }
+  },
+  "quantization": "fp32",
+  "run_id": "85d04232-fd26-4c2f-96a5-01f43069955d",
+  "suite": "guardrail"
+}

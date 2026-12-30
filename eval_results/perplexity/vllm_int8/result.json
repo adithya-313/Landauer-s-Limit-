@@ -1,0 +1,14 @@
+{
+  "configuration": "vllm_int8",
+  "engine": "vllm_int8",
+  "evaluation_version": "1",
+  "measured_at": "2026-12-30T18:28:20.469101+00:00",
+  "metrics": {
+    "paragraphs": 63,
+    "perplexity": 16.123381459811885,
+    "tokens": 6097
+  },
+  "quantization": "w8a8-int8",
+  "run_id": "eead9929-1e96-41ca-9f15-5668dcf6ea7a",
+  "suite": "perplexity"
+}
