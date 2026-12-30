@@ -153,6 +153,15 @@ def test_answer_at_the_limit_is_counted(tmp_path: Path, monkeypatch: pytest.Monk
     assert _run(evaluation)["metrics"]["all"]["reached_limit"] == 1
 
 
+def test_rehearsal_fails_if_the_answers_are_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An engine that sends nothing must not look like a successful test."""
+    monkeypatch.setattr(run_evaluation, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(run_evaluation, "shown_path", lambda path: path.as_posix())
+    FakeGateway(monkeypatch, [_stream(), _stream("5"), _stream("5")])
+    with pytest.raises(bench.BenchmarkError, match="is empty"):
+        run_evaluation.command_rehearse(make_evaluation(tmp_path), "llamacpp_local")
+
+
 # ---------------------------------------------------------------------------
 # Perplexity
 # ---------------------------------------------------------------------------

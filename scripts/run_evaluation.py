@@ -684,6 +684,15 @@ def command_rehearse(evaluation: Evaluation, engine: str) -> None:
     one_per_task = [next(q for q in questions if q["task"] == task) for task in evaluation.settings.selection.tasks]
     result = run_accuracy(evaluation, "ollama_q4", configuration, "rehearsal", one_per_task)
     show(result)
+    items = eval_config.read_json_lines(
+        result_folder(evaluation.results_dir, "accuracy", "ollama_q4") / "items.jsonl"
+    )
+    for item in items:
+        print(f"{item['item_id']} ({item['status']}): {item['answer'][:80]!r}")
+        # The small engine on GitHub stops after 16 tokens, so its answers are wrong. But an empty one
+        # would mean that the text got lost on the way.
+        if not item["answer"].strip():
+            raise BenchmarkError(f"The answer to {item['item_id']} is empty.")
     dsn = database_address(evaluation.session.env)
     added = asyncio.run(store_evaluation(evaluation.results_dir, evaluation.settings, dsn))
     if added != [result["run_id"]]:
