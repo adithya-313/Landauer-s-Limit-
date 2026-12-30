@@ -1,0 +1,8 @@
+{
+  "breaker_trips": [],
+  "checks": 62,
+  "gateway_up_share": 1.0,
+  "gpu_max": 100.0,
+  "gpu_mean": 85.64516129032258,
+  "problems": []
+}

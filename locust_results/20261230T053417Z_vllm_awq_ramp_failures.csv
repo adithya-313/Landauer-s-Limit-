@@ -1,0 +1,2 @@
+Method,Name,Error,Occurrences
+POST,"100 users, failed","CatchResponseError('status 200: data: {""choices"": [{""delta"": {""content"": "" [Engine error: Engine llama.cpp unreachable at http://host.docker.internal:11434: All connection attempts failed] ""}, ""index"": 0}]}\n\ndata: [DONE]\n\n')",1
